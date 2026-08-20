@@ -1,24 +1,45 @@
 #include <iostream>
 #include <vector>
+#include <cmath>
 
+
+// ============================================================
+// INDEXATION DES CHAMPS DE LA GRILLE MAC
+// ============================================================
+
+// Pression : Nx valeurs par ligne
 int indexP(int i, int j, int Nx)
 {
     return i + Nx * j;
 }
 
+
+// Vitesse horizontale u : Nx + 1 valeurs par ligne
 int indexU(int i, int j, int Nx)
 {
     return i + (Nx + 1) * j;
 }
 
+
+// Vitesse verticale v : Nx valeurs par ligne
 int indexV(int i, int j, int Nx)
 {
     return i + Nx * j;
 }
 
 
+// ============================================================
+// PROGRAMME PRINCIPAL
+// ============================================================
+
 int main()
 {
+    std::cout << "Multiphysics solver starting..." << std::endl;
+
+
+    // ========================================================
+    // 1. DOMAINE PHYSIQUE
+    // ========================================================
 
     double Lx = 2.0;
     double Ly = 1.0;
@@ -26,76 +47,298 @@ int main()
     int Nx = 8;
     int Ny = 4;
 
-    double dx = Lx/Nx;
-    double dy = Ly/Ny;
+    double dx = Lx / Nx;
+    double dy = Ly / Ny;
 
-    std::vector<double>  pressure(Nx * Ny, 0.0);
-    std::vector<double> u((Nx + 1) * Ny, 0.0);
-    std::vector<double> v(Nx * (Ny + 1), 0.0);
-    int i = 3;
-    int j = 2;
 
-    int k = indexP(i, j, Nx);
-    int iu = indexU(i, j, Nx);
-    int iv = indexV(i ,j , Nx);
+    // ========================================================
+    // 2. PARAMETRES PHYSIQUES / NUMERIQUES
+    // ========================================================
 
-    std::cout << "Multiphysics solver starting..." << std::endl;
+    double rho = 1.0;
+    double dt = 0.1;
 
-    std::cout << "Domain size: "
-              << Lx << "x" << Ly
-              << " m" <<std::endl;
 
-    std::cout << "Grid: "
-              << Nx << " x " << Ny
-              << std::endl;
+    // ========================================================
+    // 3. CHAMPS DE LA GRILLE MAC
+    // ========================================================
 
-    std::cout << "dx = " << dx << " m " << std::endl;
-    std::cout << "dy = " << dy << " m " << std::endl;
+    // Pression au centre des cellules
+    std::vector<double> pressure(
+        Nx * Ny,
+        0.0
+    );
 
-    std::cout << "Number of p values: "
-              << pressure.size()
-              << std::endl;
+    // Nouvelle pression pour Jacobi
+    std::vector<double> pressure_new(
+        Nx * Ny,
+        0.0
+    );
 
-    std::cout << "Number of u values: "
-              << u.size()
-              << std::endl;
+    // u sur les faces verticales
+    std::vector<double> u(
+        (Nx + 1) * Ny,
+        0.0
+    );
 
-    std::cout << "Number of v values: "
-              << v.size()
-              << std::endl;
+    // v sur les faces horizontales
+    std::vector<double> v(
+        Nx * (Ny + 1),
+        0.0
+    );
 
-    std::cout << "Cell (" << i << ", " << j << ") "
-              << "corresponds to a vector index "
-              << k
-              <<std::endl;
+    // Divergence au centre des cellules
+    std::vector<double> divergence(
+        Nx * Ny,
+        0.0
+    );
+
+
+    // ========================================================
+    // 4. CELLULE DE TEST
+    // ========================================================
+
+    int test_i = 3;
+    int test_j = 2;
+
+    int k = indexP(test_i, test_j, Nx);
+    int iu = indexU(test_i, test_j, Nx);
+    int iv = indexV(test_i, test_j, Nx);
+
+
+    // ========================================================
+    // 5. CHAMP DE VITESSE ARTIFICIEL POUR NOTRE TEST
+    // ========================================================
+
+    // Face gauche
+    u[indexU(test_i, test_j, Nx)] = 1.0;
+
+    // Face droite
+    u[indexU(test_i + 1, test_j, Nx)] = 3.0;
+
+    // Face du bas
+    v[indexV(test_i, test_j, Nx)] = 1.0;
+
+    // Face du haut
+    v[indexV(test_i, test_j + 1, Nx)] = 2.0;
+
+
+    // ========================================================
+    // 6. CALCUL DU CHAMP DE DIVERGENCE
+    // ========================================================
 
     for (int j = 0; j < Ny; j++)
     {
         for (int i = 0; i < Nx; i++)
         {
-            int k = i + Nx * j;
-
-            double x = (i + 0.5) * dx;
-            double y = (j + 0.5) * dy;
-
-            std::cout << "Cell (" << i << ", " << j
-                      << ") -> index " << k
-                      << ", center =  (" << x << ", " << y << ")"
-                      << std::endl;
+            divergence[indexP(i, j, Nx)] =
+                (
+                    u[indexU(i + 1, j, Nx)]
+                    - u[indexU(i, j, Nx)]
+                ) / dx
+                +
+                (
+                    v[indexV(i, j + 1, Nx)]
+                    - v[indexV(i, j, Nx)]
+                ) / dy;
         }
     }
 
-    std::cout << "indexP(3,2) = "
-              << k
-              << std::endl;
 
-    std::cout << "indexU(3,2) = "
-              << iu
-              << std::endl;
+    // ========================================================
+    // 7. AFFICHAGE DES DIVERGENCES NON NULLES
+    // ========================================================
 
-    std::cout << "indexV(3,2) = "
-              << iv
-              << std::endl;
+    for (int j = 0; j < Ny; j++)
+    {
+        for (int i = 0; i < Nx; i++)
+        {
+            double div =
+                divergence[indexP(i, j, Nx)];
+
+            if (std::abs(div) > 1e-12)
+            {
+                std::cout
+                    << "Non-zero divergence at cell ("
+                    << i << ", " << j << ") = "
+                    << div << " 1/s"
+                    << std::endl;
+            }
+        }
+    }
+
+
+    // ========================================================
+    // 8. SOLVEUR DE POISSON PAR JACOBI
+    // ========================================================
+
+    int num_iterations = 100;
+
+    for (int iter = 0; iter < num_iterations; iter++)
+    {
+        // Pour l'instant, seulement les cellules intérieures.
+        // Les conditions aux limites seront améliorées ensuite.
+
+        for (int j = 1; j < Ny - 1; j++)
+        {
+            for (int i = 1; i < Nx - 1; i++)
+            {
+                pressure_new[indexP(i, j, Nx)] =
+                    (
+                        pressure[indexP(i + 1, j, Nx)]
+                        + pressure[indexP(i - 1, j, Nx)]
+                        + pressure[indexP(i, j + 1, Nx)]
+                        + pressure[indexP(i, j - 1, Nx)]
+                        - dx * dx
+                          * (rho / dt)
+                          * divergence[indexP(i, j, Nx)]
+                    ) / 4.0;
+            }
+        }
+
+
+        // p^(k+1) devient le nouveau p^(k)
+        pressure.swap(pressure_new);
+    }
+
+
+    // ========================================================
+    // 9. INFORMATIONS SUR LA GRILLE
+    // ========================================================
+
+    std::cout << std::endl;
+
+    std::cout
+        << "Domain size: "
+        << Lx << " x " << Ly
+        << " m"
+        << std::endl;
+
+    std::cout
+        << "Grid: "
+        << Nx << " x " << Ny
+        << std::endl;
+
+    std::cout
+        << "dx = " << dx << " m"
+        << std::endl;
+
+    std::cout
+        << "dy = " << dy << " m"
+        << std::endl;
+
+    std::cout
+        << "Number of p values: "
+        << pressure.size()
+        << std::endl;
+
+    std::cout
+        << "Number of u values: "
+        << u.size()
+        << std::endl;
+
+    std::cout
+        << "Number of v values: "
+        << v.size()
+        << std::endl;
+
+
+    // ========================================================
+    // 10. VERIFICATIONS DE NOTRE CELLULE TEST
+    // ========================================================
+
+    std::cout << std::endl;
+
+    std::cout
+        << "Cell ("
+        << test_i << ", "
+        << test_j
+        << ") corresponds to vector index "
+        << k
+        << std::endl;
+
+    std::cout
+        << "indexP(3,2) = "
+        << k
+        << std::endl;
+
+    std::cout
+        << "indexU(3,2) = "
+        << iu
+        << std::endl;
+
+    std::cout
+        << "indexV(3,2) = "
+        << iv
+        << std::endl;
+
+
+    std::cout
+        << "u_left = "
+        << u[indexU(test_i, test_j, Nx)]
+        << std::endl;
+
+    std::cout
+        << "u_right = "
+        << u[indexU(test_i + 1, test_j, Nx)]
+        << std::endl;
+
+    std::cout
+        << "v_bottom = "
+        << v[indexV(test_i, test_j, Nx)]
+        << std::endl;
+
+    std::cout
+        << "v_top = "
+        << v[indexV(test_i, test_j + 1, Nx)]
+        << std::endl;
+
+
+    std::cout
+        << "divergence at test cell = "
+        << divergence[indexP(test_i, test_j, Nx)]
+        << " 1/s"
+        << std::endl;
+
+
+    std::cout
+        << "pressure after Jacobi = "
+        << pressure[indexP(test_i, test_j, Nx)]
+        << " Pa"
+        << std::endl;
+
+
+    // ========================================================
+    // 11. POSITION PHYSIQUE DES CELLULES
+    // ========================================================
+
+    std::cout << std::endl;
+
+    for (int j = 0; j < Ny; j++)
+    {
+        for (int i = 0; i < Nx; i++)
+        {
+            int cell_index =
+                indexP(i, j, Nx);
+
+            double x =
+                (i + 0.5) * dx;
+
+            double y =
+                (j + 0.5) * dy;
+
+            std::cout
+                << "Cell (" << i << ", " << j << ")"
+                << " -> index " << cell_index
+                << ", center = ("
+                << x << ", " << y << ")"
+                << std::endl;
+        }
+    }
+
+
+    std::cout << std::endl;
+    std::cout << "Solver finished." << std::endl;
 
     return 0;
 }
