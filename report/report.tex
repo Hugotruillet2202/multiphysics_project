@@ -1,0 +1,70 @@
+\documentclass[11pt, a4paper,]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{geometry}
+\usepackage{graphicx}
+
+\geometry{margin=2.5cm}
+
+\title{Multiphysics Integrated Computational Project}
+\author{Hugo Truillet}
+\date{08/09/26}
+
+\begin{document}
+
+\maketitle
+
+\tableofcontents
+
+\newpage
+
+\section{Introduction}
+
+\section{Numerical formuation}
+
+\subsection{MAC Grid}
+
+\subsection{Incompressibility and velocity divergence}
+
+For an incompressible fluid, the velocity field must satisfy the divergcen-free condition
+
+\begin{equation}
+\nabla \cdot \mathbf{u} = 0.
+\end{equation}
+
+In two dimensions, this condition becomes
+
+\begin{equation}
+\frac{\partial u}{\partial x}
++
+\frac{\partial v}{\partial y}
+= 0.
+\end{equation}
+
+Physically, the divergence mesures the the local expension or compression of the velocity field. For an incompressible flow, no net volume is created or destroyed locally, and the velocity field must remain divergcen-free
+
+On a MAC grid, the veloctiy components are stored on the cell faces. The discrete divergence at cell $(i, j)$ is therefore written as
+
+\begin{equation}
+    D_{i, j}
+    =
+    \frac{u_{i+1, j}-u{i, j}}{\Delta x}
+    +
+    \frac{v_{i+1, j}-v{i, j}}{\Delta y}
+\end{equation}
+
+\subsection{Pressure Poisson equation}
+
+\subsection{Jacobi Iterative solver}
+
+\subsection{Residual and covergence criterion}
+
+\section{Results and validation}
+
+\section{COnclusion}
+
+\end{document}
+

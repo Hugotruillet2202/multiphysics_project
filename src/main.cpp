@@ -1,6 +1,7 @@
 #include <iostream>
 #include <vector>
 #include <cmath>
+#include <algorithm>
 
 
 // ============================================================
@@ -174,6 +175,10 @@ int main()
 
     int num_iterations = 100;
 
+    double tolerance = 1e-6;
+
+    double max_residual = 0.0;
+
     for (int iter = 0; iter < num_iterations; iter++)
     {
         // Pour l'instant, seulement les cellules intérieures.
@@ -199,6 +204,48 @@ int main()
 
         // p^(k+1) devient le nouveau p^(k)
         pressure.swap(pressure_new);
+
+        max_residual = 0.0;
+
+        for (int j = 1; j < Ny - 1; j++)
+        {
+            for (int i = 1; i < Nx - 1; i++)
+            {
+                double residual = 
+                    (
+                        pressure[indexP(i + 1, j, Nx)]
+                        -2.0 * pressure[indexP(i, j, Nx)]
+                        + pressure[indexP(i - 1, j, Nx)]
+                    ) / (dx * dx)
+                    +
+                    (
+                        pressure[indexP(i, j + 1, Nx)]
+                        - 2.0 * pressure[indexP(i, j, Nx)]
+                        +pressure[indexP(i, j - 1, Nx)]
+                    ) / (dy * dy)
+                    -
+                    (rho / dt) * divergence[indexP(i, j, Nx)];
+
+                max_residual =
+                    std::max(max_residual, std::abs(residual));
+            }
+        }
+        std::cout << "Iteration " << iter
+                  << " : max residual = "
+                  << max_residual
+                  << std::endl;
+
+        if (max_residual < tolerance)
+        {
+            std::cout << "Converge after "
+                      << iter + 1
+                      << " iterations"
+                      << std::endl;
+
+            break;          
+
+        }          
+
     }
 
 
