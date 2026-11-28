@@ -175,77 +175,132 @@ int main()
 
     int num_iterations = 100;
 
+    // Tolerance RELATIVE : on s'arrete quand le residu maximal
+    // est inferieur a (tolerance * residu initial).
     double tolerance = 1e-6;
 
-    double max_residual = 0.0;
+    // Affichage du residu toutes les print_every iterations
+    int print_every = 10;
 
-    for (int iter = 0; iter < num_iterations; iter++)
+    // Coefficients du laplacien discret (valables si dx != dy)
+    double cx = 1.0 / (dx * dx);
+    double cy = 1.0 / (dy * dy);
+
+    // Residu maximal de l'equation de Poisson sur les cellules
+    // interieures : laplacien(p) - (rho/dt) * div
+    auto compute_max_residual = [&]()
     {
-        // Pour l'instant, seulement les cellules intérieures.
-        // Les conditions aux limites seront améliorées ensuite.
+        double max_res = 0.0;
 
         for (int j = 1; j < Ny - 1; j++)
         {
             for (int i = 1; i < Nx - 1; i++)
             {
-                pressure_new[indexP(i, j, Nx)] =
-                    (
+                double residual =
+                    cx * (
                         pressure[indexP(i + 1, j, Nx)]
+                        - 2.0 * pressure[indexP(i, j, Nx)]
                         + pressure[indexP(i - 1, j, Nx)]
-                        + pressure[indexP(i, j + 1, Nx)]
-                        + pressure[indexP(i, j - 1, Nx)]
-                        - dx * dx
-                          * (rho / dt)
-                          * divergence[indexP(i, j, Nx)]
-                    ) / 4.0;
-            }
-        }
-
-
-        // p^(k+1) devient le nouveau p^(k)
-        pressure.swap(pressure_new);
-
-        max_residual = 0.0;
-
-        for (int j = 1; j < Ny - 1; j++)
-        {
-            for (int i = 1; i < Nx - 1; i++)
-            {
-                double residual = 
-                    (
-                        pressure[indexP(i + 1, j, Nx)]
-                        -2.0 * pressure[indexP(i, j, Nx)]
-                        + pressure[indexP(i - 1, j, Nx)]
-                    ) / (dx * dx)
+                    )
                     +
-                    (
+                    cy * (
                         pressure[indexP(i, j + 1, Nx)]
                         - 2.0 * pressure[indexP(i, j, Nx)]
-                        +pressure[indexP(i, j - 1, Nx)]
-                    ) / (dy * dy)
+                        + pressure[indexP(i, j - 1, Nx)]
+                    )
                     -
                     (rho / dt) * divergence[indexP(i, j, Nx)];
 
-                max_residual =
-                    std::max(max_residual, std::abs(residual));
+                max_res = std::max(max_res, std::abs(residual));
             }
         }
-        std::cout << "Iteration " << iter
-                  << " : max residual = "
-                  << max_residual
-                  << std::endl;
 
-        if (max_residual < tolerance)
+        return max_res;
+    };
+
+    // Residu initial (avec p = 0 partout)
+    double initial_residual = compute_max_residual();
+    double max_residual = initial_residual;
+    bool converged = false;
+    int iterations_done = 0;
+
+    std::cout << std::endl;
+    std::cout << "Initial max residual = "
+              << initial_residual
+              << std::endl;
+
+    if (initial_residual == 0.0)
+    {
+        // Rien a resoudre : p = 0 est deja solution
+        converged = true;
+    }
+    else
+    {
+        for (int iter = 0; iter < num_iterations; iter++)
         {
-            std::cout << "Converge after "
-                      << iter + 1
-                      << " iterations"
-                      << std::endl;
+            // Pour l'instant, seulement les cellules intérieures.
+            // Les conditions aux limites seront améliorées ensuite.
 
-            break;          
+            for (int j = 1; j < Ny - 1; j++)
+            {
+                for (int i = 1; i < Nx - 1; i++)
+                {
+                    pressure_new[indexP(i, j, Nx)] =
+                        (
+                            cx * (
+                                pressure[indexP(i + 1, j, Nx)]
+                                + pressure[indexP(i - 1, j, Nx)]
+                            )
+                            +
+                            cy * (
+                                pressure[indexP(i, j + 1, Nx)]
+                                + pressure[indexP(i, j - 1, Nx)]
+                            )
+                            - (rho / dt)
+                              * divergence[indexP(i, j, Nx)]
+                        ) / (2.0 * (cx + cy));
+                }
+            }
 
-        }          
 
+            // p^(k+1) devient le nouveau p^(k)
+            pressure.swap(pressure_new);
+
+            max_residual = compute_max_residual();
+            iterations_done = iter + 1;
+
+            if (iterations_done % print_every == 0)
+            {
+                std::cout << "Iteration " << iterations_done
+                          << " : max residual = "
+                          << max_residual
+                          << std::endl;
+            }
+
+            if (max_residual < tolerance * initial_residual)
+            {
+                converged = true;
+                break;
+            }
+        }
+    }
+
+    if (converged)
+    {
+        std::cout << "Converged after "
+                  << iterations_done
+                  << " iterations (final residual = "
+                  << max_residual << ")"
+                  << std::endl;
+    }
+    else
+    {
+        std::cout << "WARNING: no convergence after "
+                  << num_iterations
+                  << " iterations (final residual = "
+                  << max_residual << ", relative = "
+                  << max_residual / initial_residual << ")"
+                  << std::endl;
     }
 
 
