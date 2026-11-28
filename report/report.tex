@@ -1,4 +1,4 @@
-\documentclass[11pt, a4paper,]{article}
+\documentclass[11pt, a4paper]{article}
 
 \usepackage[T1]{fontenc}
 \usepackage[english]{babel}
@@ -23,48 +23,192 @@
 
 \section{Introduction}
 
-\section{Numerical formuation}
+\section{Numerical formulation}
 
 \subsection{MAC Grid}
 
+The computational domain is the rectangle $[0, L_x]\times[0, L_y]$,
+divided into $N_x \times N_y$ cells of size
+$\Delta x = L_x/N_x$ and $\Delta y = L_y/N_y$. The cells are indexed by
+$(i,j)$ with $0 \le i < N_x$ and $0 \le j < N_y$. On a MAC grid, the
+unknowns are stored at different locations:
+\begin{itemize}
+  \item the pressure $p_{i,j}$ at the centre of cell $(i,j)$, located at
+        $\bigl((i+\tfrac12)\Delta x,\,(j+\tfrac12)\Delta y\bigr)$;
+  \item the horizontal velocity $u_{i,j}$ on the vertical faces, with
+        $0 \le i \le N_x$ and $0 \le j < N_y$: face $i$ lies between
+        cells $i-1$ and $i$;
+  \item the vertical velocity $v_{i,j}$ on the horizontal faces, with
+        $0 \le i < N_x$ and $0 \le j \le N_y$: face $j$ lies between
+        cells $j-1$ and $j$.
+\end{itemize}
+The three fields are stored in one-dimensional arrays, row by row. The
+position of a value in its array is
+\begin{align}
+  k_p(i,j) &= i + N_x\, j, \\
+  k_u(i,j) &= i + (N_x+1)\, j, \\
+  k_v(i,j) &= i + N_x\, j,
+\end{align}
+and the arrays contain $N_x N_y$, $(N_x+1)N_y$ and $N_x(N_y+1)$ values
+respectively.
+
 \subsection{Incompressibility and velocity divergence}
 
-For an incompressible fluid, the velocity field must satisfy the divergcen-free condition
-
+For an incompressible fluid, the velocity field must satisfy the
+divergence-free condition
 \begin{equation}
-\nabla \cdot \mathbf{u} = 0.
+  \nabla \cdot \mathbf{u} = 0.
 \end{equation}
-
 In two dimensions, this condition becomes
-
 \begin{equation}
-\frac{\partial u}{\partial x}
-+
-\frac{\partial v}{\partial y}
-= 0.
+  \frac{\partial u}{\partial x}
+  +
+  \frac{\partial v}{\partial y}
+  = 0.
 \end{equation}
+Physically, the divergence measures the local expansion or compression of
+the velocity field. For an incompressible flow, no net volume is created
+or destroyed locally, and the velocity field must remain divergence-free.
 
-Physically, the divergence mesures the the local expension or compression of the velocity field. For an incompressible flow, no net volume is created or destroyed locally, and the velocity field must remain divergcen-free
-
-On a MAC grid, the veloctiy components are stored on the cell faces. The discrete divergence at cell $(i, j)$ is therefore written as
-
+On a MAC grid, the velocity components are stored on the cell faces. The
+discrete divergence at cell $(i, j)$ is therefore written as
 \begin{equation}
-    D_{i, j}
-    =
-    \frac{u_{i+1, j}-u{i, j}}{\Delta x}
-    +
-    \frac{v_{i+1, j}-v{i, j}}{\Delta y}
+  D_{i,j}
+  =
+  \frac{u_{i+1,j}-u_{i,j}}{\Delta x}
+  +
+  \frac{v_{i,j+1}-v_{i,j}}{\Delta y}.
+  \label{eq:div}
 \end{equation}
+This expression only involves the four faces of the cell, so that a
+face shared by two neighbouring cells contributes to both divergences,
+with opposite signs.
 
 \subsection{Pressure Poisson equation}
 
-\subsection{Jacobi Iterative solver}
+After the advection step, the provisional velocity $\mathbf{u}^*$ is
+generally not divergence-free. It is corrected by the pressure gradient:
+\begin{equation}
+  \mathbf{u}^{n+1} = \mathbf{u}^* - \frac{\Delta t}{\rho}\,\nabla p,
+  \qquad \nabla\cdot\mathbf{u}^{n+1} = 0 .
+  \label{eq:projection}
+\end{equation}
+Taking the divergence of the first relation and imposing the second one
+gives the pressure Poisson equation
+\begin{equation}
+  \nabla^2 p = \frac{\rho}{\Delta t}\,\nabla\cdot\mathbf{u}^* .
+  \label{eq:poisson}
+\end{equation}
 
-\subsection{Residual and covergence criterion}
+On the MAC grid, the pressure gradient is evaluated directly on each
+interior face, between the two cells that share it:
+\begin{align}
+  u^{n+1}_{i,j} &= u^*_{i,j}
+    - \frac{\Delta t}{\rho}\,\frac{p_{i,j}-p_{i-1,j}}{\Delta x},
+    \label{eq:corr-u} \\
+  v^{n+1}_{i,j} &= v^*_{i,j}
+    - \frac{\Delta t}{\rho}\,\frac{p_{i,j}-p_{i,j-1}}{\Delta y}.
+    \label{eq:corr-v}
+\end{align}
+The faces on the boundary of the domain are not corrected: they
+correspond to walls, where the normal velocity is prescribed.
+Substituting these expressions in the discrete divergence~\eqref{eq:div}
+and requiring $D^{n+1}_{i,j}=0$ yields the five-point stencil
+\begin{equation}
+  \frac{p_{i+1,j}-2p_{i,j}+p_{i-1,j}}{\Delta x^2}
+  + \frac{p_{i,j+1}-2p_{i,j}+p_{i,j-1}}{\Delta y^2}
+  = \frac{\rho}{\Delta t}\,D^*_{i,j},
+  \label{eq:stencil}
+\end{equation}
+where $D^*_{i,j}$ is the divergence of the provisional velocity. The
+discrete Laplacian is thus exactly the discrete divergence of the discrete
+gradient, which makes the projection consistent.
+
+\subsection{Jacobi iterative solver}
+
+Equation~\eqref{eq:stencil} is a linear system for the pressure, solved
+here with the Jacobi method. With $c_x = 1/\Delta x^2$ and
+$c_y = 1/\Delta y^2$, the update at iteration $m$ is
+\begin{equation}
+  p^{(m+1)}_{i,j} =
+  \frac{c_x\left(p^{(m)}_{i+1,j}+p^{(m)}_{i-1,j}\right)
+      + c_y\left(p^{(m)}_{i,j+1}+p^{(m)}_{i,j-1}\right)
+      - \frac{\rho}{\Delta t}D^*_{i,j}}{2\,(c_x+c_y)} .
+  \label{eq:jacobi}
+\end{equation}
+In the current implementation, the update is applied to the interior
+cells only, and the cells on the boundary keep the value $p=0$ (Dirichlet
+condition). The treatment of the boundary conditions will be improved
+in the next steps.
+
+\subsection{Residual and convergence criterion}
+
+The residual of the discrete Poisson equation at cell $(i,j)$ is
+\begin{equation}
+  r_{i,j} = c_x\left(p_{i+1,j}-2p_{i,j}+p_{i-1,j}\right)
+          + c_y\left(p_{i,j+1}-2p_{i,j}+p_{i,j-1}\right)
+          - \frac{\rho}{\Delta t}D^*_{i,j}.
+  \label{eq:residual}
+\end{equation}
+The iteration stops when the maximum residual over the interior cells
+has decreased by a given factor $\varepsilon$ with respect to its initial
+value, computed with $p=0$:
+\begin{equation}
+  \max_{i,j}\,|r_{i,j}| \;<\; \varepsilon\,\max_{i,j}\,|r^{(0)}_{i,j}| .
+\end{equation}
+A relative criterion is used because the order of magnitude of the
+residual depends on $\rho/\Delta t$ and on the divergence of the
+provisional velocity. If the maximum number of iterations is reached
+before the criterion is satisfied, a warning is issued.
+
+After the projection, the remaining divergence is directly related to the
+residual. Indeed, using~\eqref{eq:corr-u}, \eqref{eq:corr-v}
+and~\eqref{eq:residual},
+\begin{equation}
+  D^{n+1}_{i,j} = D^*_{i,j}
+    - \frac{\Delta t}{\rho}\left[
+      c_x\left(p_{i+1,j}-2p_{i,j}+p_{i-1,j}\right)
+      + c_y\left(p_{i,j+1}-2p_{i,j}+p_{i,j-1}\right)\right]
+    = -\frac{\Delta t}{\rho}\,r_{i,j},
+  \label{eq:div-residual}
+\end{equation}
+so that the divergence after the projection is controlled by the
+tolerance of the solver.
 
 \section{Results and validation}
 
-\section{COnclusion}
+\subsection{Projection test}
+
+The test uses a grid of $8\times4$ cells on a domain of size
+$2\times1$, so that $\Delta x = \Delta y = 0.25$, with $\rho = 1$ and
+$\Delta t = 0.1$. All velocities are initially zero, except the four faces
+of cell $(3,2)$:
+\begin{equation}
+  u_{3,2} = 1, \quad u_{4,2} = 3, \quad v_{3,2} = 1, \quad v_{3,3} = 2 .
+\end{equation}
+Since each face is shared with a neighbouring cell, five cells have a
+non-zero divergence, as given in Table~\ref{tab:div}.
+
+\begin{table}[h]
+  \centering
+  \begin{tabular}{c|ccccc}
+    Cell $(i,j)$ & $(3,2)$ & $(2,2)$ & $(4,2)$ & $(3,1)$ & $(3,3)$ \\
+    \hline
+    $D_{i,j}\ (\mathrm{s^{-1}})$ & $12$ & $4$ & $-12$ & $4$ & $-8$
+  \end{tabular}
+  \caption{Non-zero divergence of the initial velocity field.}
+  \label{tab:div}
+\end{table}
+
+With a relative tolerance $\varepsilon = 10^{-6}$, the Jacobi solver
+converges in $36$ iterations: the maximum residual decreases from
+$120$ to $8.9\times10^{-5}$. After the projection, the maximum divergence
+over the interior cells is about $9\times10^{-6}\ \mathrm{s^{-1}}$, in
+agreement with relation~\eqref{eq:div-residual}, since
+$\Delta t/\rho = 0.1$.
+
+\section{Conclusion}
+
 
 \end{document}
 

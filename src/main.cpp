@@ -303,6 +303,29 @@ int main()
                   << std::endl;
     }
 
+    // ========================================================
+    // 8b. PROJECTION : CORRECTION DES VITESSES
+    // ========================================================
+
+    // u : faces internes (entre deux cellules), i = 1..Nx-1
+    for (int j = 0; j < Ny; j++)
+    {
+        for (int i = 1; i < Nx; i++)
+        {
+            u[indexU(i, j, Nx)] -=
+                (dt / rho) * (pressure[indexP(i, j, Nx)] - pressure[indexP(i - 1, j, Nx)]) / dx;
+        }
+    }
+
+    // v : faces internes, j = 1..Ny-1
+    for (int j = 1; j < Ny; j++)
+    {
+        for (int i = 0; i < Nx; i++)
+        {
+            v[indexV(i, j, Nx)] -=
+                (dt / rho) * (pressure[indexP(i, j, Nx)] - pressure[indexP(i, j - 1, Nx)]) / dy;
+        }
+    }
 
     // ========================================================
     // 9. INFORMATIONS SUR LA GRILLE
@@ -344,6 +367,26 @@ int main()
         << v.size()
         << std::endl;
 
+    // ========================================================
+    // 8c. VERIFICATION : DIVERGENCE APRES PROJECTION
+    // ========================================================
+
+    double max_div_after = 0.0;
+
+    for (int j = 1; j < Ny - 1; j++)
+    {
+        for (int i = 1; i < Nx - 1; i++)
+        {
+            double d =
+                (u[indexU(i + 1, j, Nx)] - u[indexU(i, j, Nx)]) / dx + (v[indexV(i, j + 1, Nx)] - v[indexV(i, j, Nx)]) / dy;
+
+            divergence[indexP(i, j, Nx)] = d;
+            max_div_after = std::max(max_div_after, std::abs(d));
+        }
+    }
+
+    std::cout << "Max divergence after projection (interior cells) = "
+              << max_div_after << " 1/s" << std::endl;
 
     // ========================================================
     // 10. VERIFICATIONS DE NOTRE CELLULE TEST
