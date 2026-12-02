@@ -1,4 +1,6 @@
 #include <iostream>
+#include <stdexcept>
+#include <nlohmann/json.hpp>
 #include <vector>
 #include <cmath>
 #include <algorithm>
@@ -31,6 +33,89 @@ int indexU(int i, int j, int Nx)
 int indexV(int i, int j, int Nx)
 {
     return i + Nx * j;
+}
+
+
+// ============================================================
+// LECTURE DES PARAMETRES DEPUIS UN FICHIER JSON
+// ============================================================
+
+// Tous les parametres de la simulation. Les valeurs ci-dessous sont
+// les valeurs par defaut : elles sont utilisees si une cle est
+// absente du fichier JSON.
+struct Parameters
+{
+    double Lx = 2.0;
+    double Ly = 1.0;
+    int Nx = 8;
+    int Ny = 4;
+
+    double rho = 1.0;
+    double dt = 0.1;
+
+    int max_iterations = 2000;
+    double tolerance = 1e-6;
+    double omega = 0.8;
+    int print_every = 100;
+
+    std::string output_dir = "output";
+};
+
+
+Parameters readParameters(const std::string& filename)
+{
+    std::ifstream file(filename);
+
+    if (!file)
+    {
+        throw std::runtime_error("Cannot open parameter file: " + filename);
+    }
+
+    // Lance une exception si le JSON est mal forme
+    nlohmann::json j;
+    file >> j;
+
+    Parameters p;
+
+    p.Lx = j.value("Lx", p.Lx);
+    p.Ly = j.value("Ly", p.Ly);
+    p.Nx = j.value("Nx", p.Nx);
+    p.Ny = j.value("Ny", p.Ny);
+
+    p.rho = j.value("rho", p.rho);
+    p.dt = j.value("dt", p.dt);
+
+    p.max_iterations = j.value("max_iterations", p.max_iterations);
+    p.tolerance = j.value("tolerance", p.tolerance);
+    p.omega = j.value("omega", p.omega);
+    p.print_every = j.value("print_every", p.print_every);
+
+    p.output_dir = j.value("output_dir", p.output_dir);
+
+    // Verifications de coherence
+    if (p.Lx <= 0.0 || p.Ly <= 0.0)
+    {
+        throw std::runtime_error("Lx and Ly must be positive");
+    }
+    if (p.Nx < 3 || p.Ny < 3)
+    {
+        throw std::runtime_error("Nx and Ny must be at least 3");
+    }
+    if (p.rho <= 0.0 || p.dt <= 0.0)
+    {
+        throw std::runtime_error("rho and dt must be positive");
+    }
+    if (p.omega <= 0.0 || p.omega > 1.0)
+    {
+        throw std::runtime_error("omega must be in ]0, 1]");
+    }
+    if (p.max_iterations < 1 || p.print_every < 1 || p.tolerance <= 0.0)
+    {
+        throw std::runtime_error(
+            "max_iterations, print_every and tolerance must be positive");
+    }
+
+    return p;
 }
 
 
@@ -84,20 +169,48 @@ void writeVTK(
 // PROGRAMME PRINCIPAL
 // ============================================================
 
-int main()
+int main(int argc, char** argv)
 {
     std::cout << "Multiphysics solver starting..." << std::endl;
+
+
+    // ========================================================
+    // 0. LECTURE DES PARAMETRES (FICHIER JSON)
+    // ========================================================
+
+    // Le fichier peut etre donne en argument : ./build/solver autre.json
+    std::string parameter_file = "input/case.json";
+
+    if (argc > 1)
+    {
+        parameter_file = argv[1];
+    }
+
+    Parameters params;
+
+    try
+    {
+        params = readParameters(parameter_file);
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << "Error while reading parameters: "
+                  << error.what() << std::endl;
+        return 1;
+    }
+
+    std::cout << "Parameters read from " << parameter_file << std::endl;
 
 
     // ========================================================
     // 1. DOMAINE PHYSIQUE
     // ========================================================
 
-    double Lx = 2.0;
-    double Ly = 1.0;
+    double Lx = params.Lx;
+    double Ly = params.Ly;
 
-    int Nx = 8;
-    int Ny = 4;
+    int Nx = params.Nx;
+    int Ny = params.Ny;
 
     double dx = Lx / Nx;
     double dy = Ly / Ny;
@@ -107,8 +220,8 @@ int main()
     // 2. PARAMETRES PHYSIQUES / NUMERIQUES
     // ========================================================
 
-    double rho = 1.0;
-    double dt = 0.1;
+    double rho = params.rho;
+    double dt = params.dt;
 
 
     // ========================================================
@@ -242,7 +355,7 @@ int main()
     // 7b. SORTIE VTK : ETAT INITIAL (PAS 0)
     // ========================================================
 
-    std::filesystem::create_directories("output");
+    std::filesystem::create_directories(params.output_dir);
 
     // Ecrit p, u, v et la divergence pour un numero de pas donne.
     // Chaque champ est place a sa vraie position sur la grille MAC :
@@ -256,16 +369,16 @@ int main()
 
         std::string suffix = "_" + tag.str() + ".vtk";
 
-        writeVTK("output/p" + suffix, "pressure", pressure,
+        writeVTK(params.output_dir + "/p" + suffix, "pressure", pressure,
                  Nx, Ny, 0.5 * dx, 0.5 * dy, dx, dy);
 
-        writeVTK("output/div" + suffix, "divergence", divergence,
+        writeVTK(params.output_dir + "/div" + suffix, "divergence", divergence,
                  Nx, Ny, 0.5 * dx, 0.5 * dy, dx, dy);
 
-        writeVTK("output/u" + suffix, "u", u,
+        writeVTK(params.output_dir + "/u" + suffix, "u", u,
                  Nx + 1, Ny, 0.0, 0.5 * dy, dx, dy);
 
-        writeVTK("output/v" + suffix, "v", v,
+        writeVTK(params.output_dir + "/v" + suffix, "v", v,
                  Nx, Ny + 1, 0.5 * dx, 0.0, dx, dy);
     };
 
@@ -276,18 +389,18 @@ int main()
     // 8. SOLVEUR DE POISSON PAR JACOBI (PAROIS : NEUMANN)
     // ========================================================
 
-    int num_iterations = 2000;
+    int num_iterations = params.max_iterations;
 
     // Tolerance RELATIVE : on s'arrete quand le residu maximal
     // est inferieur a (tolerance * residu initial).
-    double tolerance = 1e-6;
+    double tolerance = params.tolerance;
 
     // Affichage du residu toutes les print_every iterations
-    int print_every = 100;
+    int print_every = params.print_every;
 
     // Facteur d'amortissement de Jacobi (0 < omega < 1).
     // Avec des parois partout, Jacobi pur (omega = 1) ne converge pas.
-    double omega = 0.8;
+    double omega = params.omega;
 
     // Coefficients du laplacien discret (valables si dx != dy)
     double cx = 1.0 / (dx * dx);

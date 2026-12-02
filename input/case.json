@@ -1,0 +1,16 @@
+{
+    "Lx": 2.0,
+    "Ly": 1.0,
+    "Nx": 8,
+    "Ny": 4,
+
+    "rho": 1.0,
+    "dt": 0.1,
+
+    "max_iterations": 2000,
+    "tolerance": 1e-6,
+    "omega": 0.8,
+    "print_every": 100,
+
+    "output_dir": "output"
+}
