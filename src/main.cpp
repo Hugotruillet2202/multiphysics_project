@@ -2,6 +2,11 @@
 #include <vector>
 #include <cmath>
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <string>
 
 
 // ============================================================
@@ -26,6 +31,52 @@ int indexU(int i, int j, int Nx)
 int indexV(int i, int j, int Nx)
 {
     return i + Nx * j;
+}
+
+
+// ============================================================
+// SORTIE VTK (FORMAT LEGACY ASCII, LISIBLE PAR PARAVIEW)
+// ============================================================
+
+// Ecrit un champ scalaire sur une grille reguliere de nx x ny points.
+// Le point (i, j) est situe en (origin_x + i*dx, origin_y + j*dy).
+// Les valeurs sont dans l'ordre de nos tableaux : i varie le plus vite.
+void writeVTK(
+    const std::string& filename,
+    const std::string& field_name,
+    const std::vector<double>& values,
+    int nx, int ny,
+    double origin_x, double origin_y,
+    double dx, double dy)
+{
+    std::ofstream file(filename);
+
+    if (!file)
+    {
+        std::cerr << "Cannot open " << filename << std::endl;
+        return;
+    }
+
+    file << "# vtk DataFile Version 3.0\n";
+    file << field_name << "\n";
+    file << "ASCII\n";
+    file << "DATASET STRUCTURED_POINTS\n";
+    file << "DIMENSIONS " << nx << " " << ny << " 1\n";
+    file << "ORIGIN " << origin_x << " " << origin_y << " 0\n";
+    file << "SPACING " << dx << " " << dy << " 1\n";
+    file << "POINT_DATA " << nx * ny << "\n";
+    file << "SCALARS " << field_name << " double 1\n";
+    file << "LOOKUP_TABLE default\n";
+
+    file << std::setprecision(10);
+
+    for (int j = 0; j < ny; j++)
+    {
+        for (int i = 0; i < nx; i++)
+        {
+            file << values[i + nx * j] << "\n";
+        }
+    }
 }
 
 
@@ -125,6 +176,24 @@ int main()
 
 
     // ========================================================
+    // 5b. CONDITIONS AUX LIMITES : PAROIS SOLIDES
+    // ========================================================
+
+    // Vitesse normale nulle sur les quatre parois de la boite
+    for (int j = 0; j < Ny; j++)
+    {
+        u[indexU(0, j, Nx)] = 0.0;     // paroi de gauche
+        u[indexU(Nx, j, Nx)] = 0.0;    // paroi de droite
+    }
+
+    for (int i = 0; i < Nx; i++)
+    {
+        v[indexV(i, 0, Nx)] = 0.0;     // paroi du bas
+        v[indexV(i, Ny, Nx)] = 0.0;    // paroi du haut
+    }
+
+
+    // ========================================================
     // 6. CALCUL DU CHAMP DE DIVERGENCE
     // ========================================================
 
@@ -170,46 +239,109 @@ int main()
 
 
     // ========================================================
-    // 8. SOLVEUR DE POISSON PAR JACOBI
+    // 7b. SORTIE VTK : ETAT INITIAL (PAS 0)
     // ========================================================
 
-    int num_iterations = 100;
+    std::filesystem::create_directories("output");
+
+    // Ecrit p, u, v et la divergence pour un numero de pas donne.
+    // Chaque champ est place a sa vraie position sur la grille MAC :
+    //   p et div : centres des cellules
+    //   u        : centres des faces verticales
+    //   v        : centres des faces horizontales
+    auto writeFields = [&](int step)
+    {
+        std::ostringstream tag;
+        tag << std::setw(4) << std::setfill('0') << step;
+
+        std::string suffix = "_" + tag.str() + ".vtk";
+
+        writeVTK("output/p" + suffix, "pressure", pressure,
+                 Nx, Ny, 0.5 * dx, 0.5 * dy, dx, dy);
+
+        writeVTK("output/div" + suffix, "divergence", divergence,
+                 Nx, Ny, 0.5 * dx, 0.5 * dy, dx, dy);
+
+        writeVTK("output/u" + suffix, "u", u,
+                 Nx + 1, Ny, 0.0, 0.5 * dy, dx, dy);
+
+        writeVTK("output/v" + suffix, "v", v,
+                 Nx, Ny + 1, 0.5 * dx, 0.0, dx, dy);
+    };
+
+    writeFields(0);
+
+
+    // ========================================================
+    // 8. SOLVEUR DE POISSON PAR JACOBI (PAROIS : NEUMANN)
+    // ========================================================
+
+    int num_iterations = 2000;
 
     // Tolerance RELATIVE : on s'arrete quand le residu maximal
     // est inferieur a (tolerance * residu initial).
     double tolerance = 1e-6;
 
     // Affichage du residu toutes les print_every iterations
-    int print_every = 10;
+    int print_every = 100;
+
+    // Facteur d'amortissement de Jacobi (0 < omega < 1).
+    // Avec des parois partout, Jacobi pur (omega = 1) ne converge pas.
+    double omega = 0.8;
 
     // Coefficients du laplacien discret (valables si dx != dy)
     double cx = 1.0 / (dx * dx);
     double cy = 1.0 / (dy * dy);
 
-    // Residu maximal de l'equation de Poisson sur les cellules
-    // interieures : laplacien(p) - (rho/dt) * div
+    // Stencil adapte aux bords : une cellule de bord n'a pas de
+    // voisin du cote de la paroi. Le terme correspondant disparait
+    // (la face de paroi n'est pas corrigee par la pression).
+    // sum  = somme ponderee des pressions des voisins existants
+    // diag = somme des coefficients des voisins existants
+    auto neighbours = [&](const std::vector<double>& p,
+                          int i, int j,
+                          double& sum, double& diag)
+    {
+        sum = 0.0;
+        diag = 0.0;
+
+        if (i > 0)
+        {
+            sum += cx * p[indexP(i - 1, j, Nx)];
+            diag += cx;
+        }
+        if (i < Nx - 1)
+        {
+            sum += cx * p[indexP(i + 1, j, Nx)];
+            diag += cx;
+        }
+        if (j > 0)
+        {
+            sum += cy * p[indexP(i, j - 1, Nx)];
+            diag += cy;
+        }
+        if (j < Ny - 1)
+        {
+            sum += cy * p[indexP(i, j + 1, Nx)];
+            diag += cy;
+        }
+    };
+
+    // Residu maximal de l'equation de Poisson sur TOUTES les cellules
     auto compute_max_residual = [&]()
     {
         double max_res = 0.0;
 
-        for (int j = 1; j < Ny - 1; j++)
+        for (int j = 0; j < Ny; j++)
         {
-            for (int i = 1; i < Nx - 1; i++)
+            for (int i = 0; i < Nx; i++)
             {
+                double sum, diag;
+                neighbours(pressure, i, j, sum, diag);
+
                 double residual =
-                    cx * (
-                        pressure[indexP(i + 1, j, Nx)]
-                        - 2.0 * pressure[indexP(i, j, Nx)]
-                        + pressure[indexP(i - 1, j, Nx)]
-                    )
-                    +
-                    cy * (
-                        pressure[indexP(i, j + 1, Nx)]
-                        - 2.0 * pressure[indexP(i, j, Nx)]
-                        + pressure[indexP(i, j - 1, Nx)]
-                    )
-                    -
-                    (rho / dt) * divergence[indexP(i, j, Nx)];
+                    sum - diag * pressure[indexP(i, j, Nx)]
+                    - (rho / dt) * divergence[indexP(i, j, Nx)];
 
                 max_res = std::max(max_res, std::abs(residual));
             }
@@ -238,27 +370,24 @@ int main()
     {
         for (int iter = 0; iter < num_iterations; iter++)
         {
-            // Pour l'instant, seulement les cellules intérieures.
-            // Les conditions aux limites seront améliorées ensuite.
-
-            for (int j = 1; j < Ny - 1; j++)
+            for (int j = 0; j < Ny; j++)
             {
-                for (int i = 1; i < Nx - 1; i++)
+                for (int i = 0; i < Nx; i++)
                 {
-                    pressure_new[indexP(i, j, Nx)] =
+                    double sum, diag;
+                    neighbours(pressure, i, j, sum, diag);
+
+                    double p_jacobi =
                         (
-                            cx * (
-                                pressure[indexP(i + 1, j, Nx)]
-                                + pressure[indexP(i - 1, j, Nx)]
-                            )
-                            +
-                            cy * (
-                                pressure[indexP(i, j + 1, Nx)]
-                                + pressure[indexP(i, j - 1, Nx)]
-                            )
+                            sum
                             - (rho / dt)
                               * divergence[indexP(i, j, Nx)]
-                        ) / (2.0 * (cx + cy));
+                        ) / diag;
+
+                    // Jacobi amorti : melange avec l'ancienne valeur
+                    pressure_new[indexP(i, j, Nx)] =
+                        (1.0 - omega) * pressure[indexP(i, j, Nx)]
+                        + omega * p_jacobi;
                 }
             }
 
@@ -303,6 +432,23 @@ int main()
                   << std::endl;
     }
 
+    // Avec des parois partout, la pression n'est definie qu'a une
+    // constante pres : on impose une pression moyenne nulle.
+    double mean_pressure = 0.0;
+
+    for (double value : pressure)
+    {
+        mean_pressure += value;
+    }
+
+    mean_pressure /= pressure.size();
+
+    for (double& value : pressure)
+    {
+        value -= mean_pressure;
+    }
+
+
     // ========================================================
     // 8b. PROJECTION : CORRECTION DES VITESSES
     // ========================================================
@@ -313,7 +459,10 @@ int main()
         for (int i = 1; i < Nx; i++)
         {
             u[indexU(i, j, Nx)] -=
-                (dt / rho) * (pressure[indexP(i, j, Nx)] - pressure[indexP(i - 1, j, Nx)]) / dx;
+                (dt / rho)
+                * (pressure[indexP(i, j, Nx)]
+                   - pressure[indexP(i - 1, j, Nx)])
+                / dx;
         }
     }
 
@@ -323,9 +472,44 @@ int main()
         for (int i = 0; i < Nx; i++)
         {
             v[indexV(i, j, Nx)] -=
-                (dt / rho) * (pressure[indexP(i, j, Nx)] - pressure[indexP(i, j - 1, Nx)]) / dy;
+                (dt / rho)
+                * (pressure[indexP(i, j, Nx)]
+                   - pressure[indexP(i, j - 1, Nx)])
+                / dy;
         }
     }
+
+
+    // ========================================================
+    // 8c. VERIFICATION : DIVERGENCE APRES PROJECTION
+    // ========================================================
+
+    // Maintenant la verification porte sur TOUTES les cellules
+    double max_div_after = 0.0;
+
+    for (int j = 0; j < Ny; j++)
+    {
+        for (int i = 0; i < Nx; i++)
+        {
+            double d =
+                (u[indexU(i + 1, j, Nx)] - u[indexU(i, j, Nx)]) / dx
+                + (v[indexV(i, j + 1, Nx)] - v[indexV(i, j, Nx)]) / dy;
+
+            divergence[indexP(i, j, Nx)] = d;
+            max_div_after = std::max(max_div_after, std::abs(d));
+        }
+    }
+
+    std::cout << "Max divergence after projection (all cells) = "
+              << max_div_after << " 1/s" << std::endl;
+
+
+    // ========================================================
+    // 8d. SORTIE VTK : ETAT APRES PROJECTION (PAS 1)
+    // ========================================================
+
+    writeFields(1);
+
 
     // ========================================================
     // 9. INFORMATIONS SUR LA GRILLE
@@ -367,26 +551,6 @@ int main()
         << v.size()
         << std::endl;
 
-    // ========================================================
-    // 8c. VERIFICATION : DIVERGENCE APRES PROJECTION
-    // ========================================================
-
-    double max_div_after = 0.0;
-
-    for (int j = 1; j < Ny - 1; j++)
-    {
-        for (int i = 1; i < Nx - 1; i++)
-        {
-            double d =
-                (u[indexU(i + 1, j, Nx)] - u[indexU(i, j, Nx)]) / dx + (v[indexV(i, j + 1, Nx)] - v[indexV(i, j, Nx)]) / dy;
-
-            divergence[indexP(i, j, Nx)] = d;
-            max_div_after = std::max(max_div_after, std::abs(d));
-        }
-    }
-
-    std::cout << "Max divergence after projection (interior cells) = "
-              << max_div_after << " 1/s" << std::endl;
 
     // ========================================================
     // 10. VERIFICATIONS DE NOTRE CELLULE TEST
