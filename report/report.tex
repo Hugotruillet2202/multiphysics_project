@@ -23,6 +23,15 @@
 
 \section{Introduction}
 
+% TODO: rewrite in your own words (goal of the project, motivation,
+% structure of the report).
+This report documents the development of a two-dimensional solver for
+incompressible fluid flow on a Cartesian Marker-And-Cell (MAC) grid. The
+present version covers the grid layout, the discrete divergence, the
+pressure projection in a closed box with solid walls, the iterative
+solution of the pressure Poisson equation, and the input/output of the
+code (parameters in JSON format, fields in VTK format).
+
 \section{Numerical formulation}
 
 \subsection{MAC Grid}
@@ -33,8 +42,7 @@ $\Delta x = L_x/N_x$ and $\Delta y = L_y/N_y$. The cells are indexed by
 $(i,j)$ with $0 \le i < N_x$ and $0 \le j < N_y$. On a MAC grid, the
 unknowns are stored at different locations:
 \begin{itemize}
-  \item the pressure $p_{i,j}$ at the centre of cell $(i,j)$, located at
-        $\bigl((i+\tfrac12)\Delta x,\,(j+\tfrac12)\Delta y\bigr)$;
+  \item the pressure $p_{i,j}$ at the centre of cell $(i,j)$;
   \item the horizontal velocity $u_{i,j}$ on the vertical faces, with
         $0 \le i \le N_x$ and $0 \le j < N_y$: face $i$ lies between
         cells $i-1$ and $i$;
@@ -42,6 +50,15 @@ unknowns are stored at different locations:
         $0 \le i < N_x$ and $0 \le j \le N_y$: face $j$ lies between
         cells $j-1$ and $j$.
 \end{itemize}
+Their physical positions are
+\begin{align}
+  p_{i,j} &: \bigl((i+\tfrac12)\Delta x,\ (j+\tfrac12)\Delta y\bigr),
+    \label{eq:pos-p}\\
+  u_{i,j} &: \bigl(i\,\Delta x,\ (j+\tfrac12)\Delta y\bigr),
+    \label{eq:pos-u}\\
+  v_{i,j} &: \bigl((i+\tfrac12)\Delta x,\ j\,\Delta y\bigr).
+    \label{eq:pos-v}
+\end{align}
 The three fields are stored in one-dimensional arrays, row by row. The
 position of a value in its array is
 \begin{align}
@@ -84,7 +101,7 @@ This expression only involves the four faces of the cell, so that a
 face shared by two neighbouring cells contributes to both divergences,
 with opposite signs.
 
-\subsection{Pressure Poisson equation}
+\subsection{Pressure projection and solid walls}
 
 After the advection step, the provisional velocity $\mathbf{u}^*$ is
 generally not divergence-free. It is corrected by the pressure gradient:
@@ -100,59 +117,134 @@ gives the pressure Poisson equation
   \label{eq:poisson}
 \end{equation}
 
-On the MAC grid, the pressure gradient is evaluated directly on each
-interior face, between the two cells that share it:
-\begin{align}
-  u^{n+1}_{i,j} &= u^*_{i,j}
-    - \frac{\Delta t}{\rho}\,\frac{p_{i,j}-p_{i-1,j}}{\Delta x},
-    \label{eq:corr-u} \\
-  v^{n+1}_{i,j} &= v^*_{i,j}
-    - \frac{\Delta t}{\rho}\,\frac{p_{i,j}-p_{i,j-1}}{\Delta y}.
-    \label{eq:corr-v}
-\end{align}
-The faces on the boundary of the domain are not corrected: they
-correspond to walls, where the normal velocity is prescribed.
-Substituting these expressions in the discrete divergence~\eqref{eq:div}
-and requiring $D^{n+1}_{i,j}=0$ yields the five-point stencil
+\paragraph{Discrete correction.}
+On the MAC grid, the pressure gradient is evaluated directly on each face,
+between the two cells that share it:
 \begin{equation}
-  \frac{p_{i+1,j}-2p_{i,j}+p_{i-1,j}}{\Delta x^2}
-  + \frac{p_{i,j+1}-2p_{i,j}+p_{i,j-1}}{\Delta y^2}
-  = \frac{\rho}{\Delta t}\,D^*_{i,j},
+  u^{n+1}_{i,j} = u^*_{i,j} - \frac{\Delta t}{\rho}\,G^u_{i,j},
+  \qquad
+  G^u_{i,j} =
+  \begin{cases}
+    \dfrac{p_{i,j}-p_{i-1,j}}{\Delta x} & 0 < i < N_x
+      \quad \text{(interior face)},\\[2mm]
+    0 & i = 0 \ \text{or}\ i = N_x \quad \text{(wall)},
+  \end{cases}
+  \label{eq:corr-u}
+\end{equation}
+and similarly for $v$ with $\Delta y$ and the index $j$:
+\begin{equation}
+  v^{n+1}_{i,j} = v^*_{i,j} - \frac{\Delta t}{\rho}\,G^v_{i,j},
+  \qquad
+  G^v_{i,j} =
+  \begin{cases}
+    \dfrac{p_{i,j}-p_{i,j-1}}{\Delta y} & 0 < j < N_y,\\[2mm]
+    0 & j = 0 \ \text{or}\ j = N_y .
+  \end{cases}
+  \label{eq:corr-v}
+\end{equation}
+On a solid wall, the normal velocity is prescribed (here equal to zero)
+and the face is not corrected by the pressure. This is the discrete
+counterpart of the Neumann condition $\partial p/\partial n = 0$.
+
+\paragraph{Discrete Poisson equation.}
+Substituting \eqref{eq:corr-u} and \eqref{eq:corr-v} in the discrete
+divergence \eqref{eq:div} and requiring $D^{n+1}_{i,j}=0$ gives
+\begin{equation}
+  \frac{G^u_{i+1,j}-G^u_{i,j}}{\Delta x}
+  + \frac{G^v_{i,j+1}-G^v_{i,j}}{\Delta y}
+  = \frac{\rho}{\Delta t}\,D^*_{i,j}.
+  \label{eq:poisson-discrete}
+\end{equation}
+Let $c_x = 1/\Delta x^2$, $c_y = 1/\Delta y^2$, and let
+$n^x_{i,j}, n^y_{i,j} \in \{0,1,2\}$ be the number of neighbouring cells of
+$(i,j)$ in each direction (two for an interior cell, one next to a wall,
+zero in a direction of width one cell). Equation
+\eqref{eq:poisson-discrete} becomes
+\begin{equation}
+  c_x \sum_{\text{$x$-neighbours}} p
+  + c_y \sum_{\text{$y$-neighbours}} p
+  - \bigl(c_x\, n^x_{i,j} + c_y\, n^y_{i,j}\bigr)\,p_{i,j}
+  = \frac{\rho}{\Delta t}\,D^*_{i,j}.
   \label{eq:stencil}
 \end{equation}
-where $D^*_{i,j}$ is the divergence of the provisional velocity. The
-discrete Laplacian is thus exactly the discrete divergence of the discrete
-gradient, which makes the projection consistent.
+For an interior cell, $n^x = n^y = 2$ and this is the classical
+five-point stencil. A cell next to a wall simply loses the term
+corresponding to the missing neighbour. The discrete Laplacian is thus
+exactly the discrete divergence of the discrete gradient, which makes the
+projection consistent.
 
-\subsection{Jacobi iterative solver}
+\paragraph{Compatibility condition.}
+Summing the discrete divergence \eqref{eq:div} over all cells, the fluxes
+through interior faces cancel in pairs, and only the wall faces remain:
+\begin{equation}
+  \sum_{i,j} D_{i,j}
+  = \frac{1}{\Delta x}\sum_{j}\bigl(u_{N_x,j}-u_{0,j}\bigr)
+  + \frac{1}{\Delta y}\sum_{i}\bigl(v_{i,N_y}-v_{i,0}\bigr).
+\end{equation}
+In a closed box, the wall velocities vanish, so the right-hand side of
+\eqref{eq:stencil} satisfies
+\begin{equation}
+  \sum_{i,j} D^*_{i,j} = 0 ,
+  \label{eq:compat}
+\end{equation}
+which is the condition for the linear system to have a solution.
+
+\paragraph{Pressure defined up to a constant.}
+Adding a constant to $p$ does not change any of the gradients
+$G^u$ and $G^v$. The solution of \eqref{eq:stencil} is therefore not
+unique. The arbitrary constant is fixed by imposing a zero mean pressure
+after the solution; this has no effect on the velocity.
+
+\subsection{Damped Jacobi iterative solver}
 
 Equation~\eqref{eq:stencil} is a linear system for the pressure, solved
-here with the Jacobi method. With $c_x = 1/\Delta x^2$ and
-$c_y = 1/\Delta y^2$, the update at iteration $m$ is
+with the Jacobi method. The plain Jacobi update at iteration $m$ is
 \begin{equation}
-  p^{(m+1)}_{i,j} =
-  \frac{c_x\left(p^{(m)}_{i+1,j}+p^{(m)}_{i-1,j}\right)
-      + c_y\left(p^{(m)}_{i,j+1}+p^{(m)}_{i,j-1}\right)
-      - \frac{\rho}{\Delta t}D^*_{i,j}}{2\,(c_x+c_y)} .
+  p^{\mathrm{J}}_{i,j} =
+  \frac{c_x \displaystyle\sum_{\text{$x$-neighbours}} p^{(m)}
+      + c_y \displaystyle\sum_{\text{$y$-neighbours}} p^{(m)}
+      - \dfrac{\rho}{\Delta t}D^*_{i,j}}
+       {c_x\, n^x_{i,j} + c_y\, n^y_{i,j}} ,
   \label{eq:jacobi}
 \end{equation}
-In the current implementation, the update is applied to the interior
-cells only, and the cells on the boundary keep the value $p=0$ (Dirichlet
-condition). The treatment of the boundary conditions will be improved
-in the next steps.
+and the \emph{damped} update used in the code is
+\begin{equation}
+  p^{(m+1)}_{i,j} = (1-\omega)\,p^{(m)}_{i,j} + \omega\,p^{\mathrm{J}}_{i,j},
+  \qquad 0 < \omega \le 1 .
+  \label{eq:damped}
+\end{equation}
+
+\paragraph{Why damping is needed.}
+With walls on all sides (pure Neumann problem), the plain Jacobi iteration
+($\omega = 1$) does not converge. The grid of cells is bipartite (the cells
+can be coloured like a chessboard, each cell having neighbours of the
+other colour only), and for such a problem the Jacobi iteration matrix has
+an eigenvalue $\mu = -1$: the corresponding checkerboard mode is never
+damped and oscillates indefinitely. With the damped update
+\eqref{eq:damped}, an eigenvalue $\mu$ of the Jacobi iteration becomes
+\begin{equation}
+  \mu_\omega = 1 - \omega + \omega\,\mu ,
+\end{equation}
+so that the problematic eigenvalue $\mu = -1$ is mapped to $1 - 2\omega$,
+whose modulus is smaller than one for $0 < \omega < 1$. The eigenvalue
+$\mu = 1$, associated with the constant mode, is unchanged, which is
+harmless since the constant is irrelevant. The value $\omega = 0.8$ is
+used.
 
 \subsection{Residual and convergence criterion}
 
-The residual of the discrete Poisson equation at cell $(i,j)$ is
+The residual of the discrete Poisson equation \eqref{eq:stencil} at cell
+$(i,j)$, computed over \emph{all} the cells, is
 \begin{equation}
-  r_{i,j} = c_x\left(p_{i+1,j}-2p_{i,j}+p_{i-1,j}\right)
-          + c_y\left(p_{i,j+1}-2p_{i,j}+p_{i,j-1}\right)
+  r_{i,j} = c_x \sum_{\text{$x$-neighbours}} p
+          + c_y \sum_{\text{$y$-neighbours}} p
+          - \bigl(c_x\, n^x_{i,j} + c_y\, n^y_{i,j}\bigr)\,p_{i,j}
           - \frac{\rho}{\Delta t}D^*_{i,j}.
   \label{eq:residual}
 \end{equation}
-The iteration stops when the maximum residual over the interior cells
-has decreased by a given factor $\varepsilon$ with respect to its initial
-value, computed with $p=0$:
+The iteration stops when the maximum residual has decreased by a given
+factor $\varepsilon$ with respect to its initial value, computed with
+$p=0$:
 \begin{equation}
   \max_{i,j}\,|r_{i,j}| \;<\; \varepsilon\,\max_{i,j}\,|r^{(0)}_{i,j}| .
 \end{equation}
@@ -162,18 +254,57 @@ provisional velocity. If the maximum number of iterations is reached
 before the criterion is satisfied, a warning is issued.
 
 After the projection, the remaining divergence is directly related to the
-residual. Indeed, using~\eqref{eq:corr-u}, \eqref{eq:corr-v}
-and~\eqref{eq:residual},
+residual. Using \eqref{eq:corr-u}, \eqref{eq:corr-v}, \eqref{eq:div} and
+\eqref{eq:residual}, one finds in every cell
 \begin{equation}
-  D^{n+1}_{i,j} = D^*_{i,j}
-    - \frac{\Delta t}{\rho}\left[
-      c_x\left(p_{i+1,j}-2p_{i,j}+p_{i-1,j}\right)
-      + c_y\left(p_{i,j+1}-2p_{i,j}+p_{i,j-1}\right)\right]
-    = -\frac{\Delta t}{\rho}\,r_{i,j},
+  D^{n+1}_{i,j} = -\frac{\Delta t}{\rho}\,r_{i,j},
   \label{eq:div-residual}
 \end{equation}
 so that the divergence after the projection is controlled by the
 tolerance of the solver.
+
+\section{Implementation}
+
+\subsection{Parameter file}
+
+The parameters of a simulation are read at the start of the program from a
+JSON file (by default \texttt{input/case.json}, or another file given as
+the first command-line argument), with the \texttt{nlohmann/json} library.
+A missing key is replaced by a default value, and the values are checked
+for consistency (for instance $\Delta t > 0$, $0 < \omega \le 1$, and at
+least three cells in each direction); in case of an error, the program
+stops with an explicit message. The available keys are given in
+Table~\ref{tab:json}.
+
+\begin{table}[h]
+  \centering
+  \begin{tabular}{l|l|c}
+    Key & Meaning & Default \\
+    \hline
+    \texttt{Lx}, \texttt{Ly} & domain size & $2$, $1$ \\
+    \texttt{Nx}, \texttt{Ny} & number of cells & $8$, $4$ \\
+    \texttt{rho} & density $\rho$ & $1$ \\
+    \texttt{dt} & time step $\Delta t$ & $0.1$ \\
+    \texttt{max\_iterations} & maximum number of Jacobi iterations & $2000$ \\
+    \texttt{tolerance} & relative tolerance $\varepsilon$ & $10^{-6}$ \\
+    \texttt{omega} & damping factor $\omega$ & $0.8$ \\
+    \texttt{print\_every} & printing period of the residual & $100$ \\
+    \texttt{output\_dir} & output directory & \texttt{output}
+  \end{tabular}
+  \caption{Parameters read from the JSON file.}
+  \label{tab:json}
+\end{table}
+
+\subsection{VTK output}
+
+The fields are written in the legacy ASCII VTK format, which can be read
+by ParaView. Since $p$, $u$ and $v$ are not stored at the same locations,
+each field is written in its own file, on a regular grid whose points are
+placed at the positions \eqref{eq:pos-p}--\eqref{eq:pos-v}. The divergence
+is stored at the cell centres, like the pressure. The files are named
+\texttt{p\_0000.vtk}, \texttt{u\_0000.vtk}, \texttt{v\_0000.vtk} and
+\texttt{div\_0000.vtk}, the number being the output step, so that ParaView
+groups them into a time series.
 
 \section{Results and validation}
 
@@ -181,13 +312,14 @@ tolerance of the solver.
 
 The test uses a grid of $8\times4$ cells on a domain of size
 $2\times1$, so that $\Delta x = \Delta y = 0.25$, with $\rho = 1$ and
-$\Delta t = 0.1$. All velocities are initially zero, except the four faces
-of cell $(3,2)$:
+$\Delta t = 0.1$. The wall velocities are zero, and all other velocities
+are initially zero, except the four faces of cell $(3,2)$:
 \begin{equation}
   u_{3,2} = 1, \quad u_{4,2} = 3, \quad v_{3,2} = 1, \quad v_{3,3} = 2 .
 \end{equation}
 Since each face is shared with a neighbouring cell, five cells have a
-non-zero divergence, as given in Table~\ref{tab:div}.
+non-zero divergence, as given in Table~\ref{tab:div}. Their sum is zero,
+so that the compatibility condition \eqref{eq:compat} is satisfied.
 
 \begin{table}[h]
   \centering
@@ -200,15 +332,36 @@ non-zero divergence, as given in Table~\ref{tab:div}.
   \label{tab:div}
 \end{table}
 
-With a relative tolerance $\varepsilon = 10^{-6}$, the Jacobi solver
-converges in $36$ iterations: the maximum residual decreases from
-$120$ to $8.9\times10^{-5}$. After the projection, the maximum divergence
-over the interior cells is about $9\times10^{-6}\ \mathrm{s^{-1}}$, in
-agreement with relation~\eqref{eq:div-residual}, since
-$\Delta t/\rho = 0.1$.
+With $\omega = 0.8$ and a relative tolerance $\varepsilon = 10^{-6}$, the
+Jacobi solver converges in $258$ iterations: the maximum residual
+decreases from $120$ to $1.2\times10^{-4}$. After the projection, the
+maximum divergence over \emph{all} the cells, including those next to the
+walls, is $1.2\times10^{-5}\ \mathrm{s^{-1}}$, in agreement with relation
+\eqref{eq:div-residual}, since $\Delta t/\rho = 0.1$. Dividing the
+tolerance by ten ($\varepsilon = 10^{-7}$) requires $314$ iterations and
+divides the final divergence by about ten ($1.2\times10^{-6}\
+\mathrm{s^{-1}}$). The same behaviour is observed in ParaView: the
+divergence field, which has five non-zero cells at step $0$, is of the order
+of $10^{-5}\ \mathrm{s^{-1}}$ everywhere at step $1$.
+
+\subsection{Effect of the damping}
+
+With the plain Jacobi iteration ($\omega = 1$), the solver does not
+converge: after $2000$ iterations, the maximum residual is stuck at
+$9.2$, whereas the damped iteration with $\omega = 0.8$ converges in $258$
+iterations. This confirms the analysis of the checkerboard mode given
+above.
+
+\subsection{Grid refinement}
+
+Refining the grid to $16\times8$ cells, without recompiling thanks to the
+JSON file, requires $906$ iterations to reach the same relative tolerance,
+instead of $258$ for the $8\times4$ grid. The number of Jacobi iterations
+thus increases quickly when the grid is refined, which motivates the use of
+a faster solver for larger problems.
 
 \section{Conclusion}
 
+% TODO: to be written once more results are available.
 
 \end{document}
-
