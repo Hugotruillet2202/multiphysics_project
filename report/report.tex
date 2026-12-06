@@ -8,6 +8,7 @@
 \usepackage{graphicx}
 
 \geometry{margin=2.5cm}
+\emergencystretch=3em
 
 \title{Multiphysics Integrated Computational Project}
 \author{Hugo Truillet}
@@ -29,8 +30,9 @@ This report documents the development of a two-dimensional solver for
 incompressible fluid flow on a Cartesian Marker-And-Cell (MAC) grid. The
 present version covers the grid layout, the discrete divergence, the
 pressure projection in a closed box with solid walls, the iterative
-solution of the pressure Poisson equation, and the input/output of the
-code (parameters in JSON format, fields in VTK format).
+solution of the pressure Poisson equation, the semi-Lagrangian advection
+of a scalar field, and the input/output of the code (parameters in JSON
+format, fields in VTK format).
 
 \section{Numerical formulation}
 
@@ -263,6 +265,74 @@ residual. Using \eqref{eq:corr-u}, \eqref{eq:corr-v}, \eqref{eq:div} and
 so that the divergence after the projection is controlled by the
 tolerance of the solver.
 
+\subsection{Semi-Lagrangian advection}
+
+A quantity $q$ transported by a velocity field $\mathbf{u}$ satisfies
+\begin{equation}
+  \frac{\partial q}{\partial t} + \mathbf{u}\cdot\nabla q = 0 ,
+  \label{eq:transport}
+\end{equation}
+which expresses that $q$ is constant along the trajectories
+$\dot{\mathbf{X}} = \mathbf{u}(\mathbf{X},t)$. The semi-Lagrangian method
+uses this property backwards: the value at a point $\mathbf{x}$ at time
+$t^{n+1}$ is the value, at time $t^n$, at the point $\mathbf{x}_b$ where
+the fluid particle arriving in $\mathbf{x}$ was located:
+\begin{equation}
+  q^{n+1}(\mathbf{x}) = q^n(\mathbf{x}_b).
+  \label{eq:sl}
+\end{equation}
+
+\paragraph{Backtrace.}
+The departure point $\mathbf{x}_b$ is computed either with an explicit
+Euler step,
+\begin{equation}
+  \mathbf{x}_b = \mathbf{x} - \Delta t\,\mathbf{u}(\mathbf{x}),
+\end{equation}
+or with a second-order Runge--Kutta (midpoint) step,
+\begin{equation}
+  \mathbf{x}_m = \mathbf{x} - \tfrac{\Delta t}{2}\,\mathbf{u}(\mathbf{x}),
+  \qquad
+  \mathbf{x}_b = \mathbf{x} - \Delta t\,\mathbf{u}(\mathbf{x}_m).
+\end{equation}
+
+\paragraph{Interpolation.}
+The point $\mathbf{x}_b$ does not coincide with a grid point in general.
+If it lies in the rectangle delimited by the grid points $(a,b)$ and
+$(a+1,b+1)$, with relative coordinates $\alpha, \beta \in [0,1]$ in this
+rectangle, the value is obtained by bilinear interpolation:
+\begin{equation}
+  q(\mathbf{x}_b) = (1-\alpha)(1-\beta)\,q_{a,b}
+    + \alpha(1-\beta)\,q_{a+1,b}
+    + (1-\alpha)\beta\,q_{a,b+1}
+    + \alpha\beta\,q_{a+1,b+1}.
+  \label{eq:bilinear}
+\end{equation}
+Outside the domain, the position is brought back onto the boundary of
+the grid. On the MAC grid, the velocity at an arbitrary point is obtained
+by interpolating $u$ on the grid of the vertical faces and $v$ on the grid
+of the horizontal faces, using the positions \eqref{eq:pos-u} and
+\eqref{eq:pos-v}. The scalar $q$ is stored at the cell centres, like the
+pressure \eqref{eq:pos-p}.
+
+\paragraph{Stability and numerical diffusion.}
+The weights in \eqref{eq:bilinear} are positive and their sum is one, so
+the interpolated value lies between the extreme values of its four
+neighbours: the scheme satisfies a maximum principle and is stable for any
+time step, without CFL condition. The price is numerical diffusion. In one
+direction, for a displacement of a fraction $c = u\,\Delta t/\Delta x \in
+[0,1]$ of a cell per step, the interpolation amounts to the weighted
+average $(1-c)\,q_i + c\,q_{i-1}$, which increases the variance of a
+distribution by $c\,(1-c)\,\Delta x^2$ at each step. Since the bilinear
+interpolation is a tensor product, the same holds independently in the
+other direction. A Gaussian of initial variance $\sigma_0^2$ therefore
+has, after $n$ steps, the variances
+\begin{equation}
+  \sigma_x^2 = \sigma_0^2 + n\,c_x(1-c_x)\,\Delta x^2, \qquad
+  \sigma_y^2 = \sigma_0^2 + n\,c_y(1-c_y)\,\Delta y^2,
+  \label{eq:sl-diffusion}
+\end{equation}
+and its maximum is multiplied by $\sigma_0^2/(\sigma_x\sigma_y)$.
+
 \section{Implementation}
 
 \subsection{Parameter file}
@@ -278,7 +348,7 @@ Table~\ref{tab:json}.
 
 \begin{table}[h]
   \centering
-  \begin{tabular}{l|l|c}
+  \begin{tabular}{l|p{7.2cm}|c}
     Key & Meaning & Default \\
     \hline
     \texttt{Lx}, \texttt{Ly} & domain size & $2$, $1$ \\
@@ -289,7 +359,14 @@ Table~\ref{tab:json}.
     \texttt{tolerance} & relative tolerance $\varepsilon$ & $10^{-6}$ \\
     \texttt{omega} & damping factor $\omega$ & $0.8$ \\
     \texttt{print\_every} & printing period of the residual & $100$ \\
-    \texttt{output\_dir} & output directory & \texttt{output}
+    \texttt{output\_dir} & output directory & \texttt{output} \\
+    \texttt{test\_case} & \texttt{projection} or \texttt{advection} & \texttt{projection} \\
+    \texttt{flow} & \texttt{uniform} or \texttt{rotation} (advection test) & \texttt{uniform} \\
+    \texttt{integrator} & \texttt{rk2} or \texttt{euler} (backtrace) & \texttt{rk2} \\
+    \texttt{velocity\_x}, \texttt{velocity\_y} & uniform velocity & $1$, $0.2$ \\
+    \texttt{rotation\_rate} & angular velocity (rad/s) & $1$ \\
+    \texttt{n\_steps} & number of time steps (advection test) & $100$ \\
+    \texttt{output\_every} & output period, in steps (advection test) & $10$
   \end{tabular}
   \caption{Parameters read from the JSON file.}
   \label{tab:json}
@@ -359,6 +436,62 @@ JSON file, requires $906$ iterations to reach the same relative tolerance,
 instead of $258$ for the $8\times4$ grid. The number of Jacobi iterations
 thus increases quickly when the grid is refined, which motivates the use of
 a faster solver for larger problems.
+
+\subsection{Advection of a Gaussian}
+
+A Gaussian of standard deviation $\sigma_0 = 0.06\,L_y$ is advected by an
+imposed velocity field, on a domain of size $2\times1$ with $128\times64$
+cells and $\Delta t = 0.01$, using the RK2 backtrace. The exact solution is
+the same Gaussian, translated or rotated. The error is measured by
+\begin{equation}
+  \|e\|_2 = \Bigl(\sum_{i,j}\bigl(q_{i,j}-q^{\mathrm{ex}}_{i,j}\bigr)^2
+  \Delta x\,\Delta y\Bigr)^{1/2}.
+\end{equation}
+
+\paragraph{Uniform flow.}
+The velocity is $(u,v) = (1,\,0.2)$ and the Gaussian, initially centred at
+$(0.3\,L_x,\ 0.5\,L_y)$, is transported until $t=1$. The displacement per
+step is $c_x = 0.64$ and $c_y = 0.128$ cells. The maximum of $q$ decreases
+from $0.99$ (it is slightly below one because the centre is not at a cell
+centre) to $0.47$, and the mass is conserved. This value is the one
+predicted by \eqref{eq:sl-diffusion}: after $100$ steps,
+$\sigma_x^2 = 9.2\times10^{-3}$ and $\sigma_y^2 = 6.3\times10^{-3}$, so
+that the maximum is multiplied by $0.47$. The decrease of the maximum is
+therefore entirely due to numerical diffusion, and the position of the
+Gaussian is correct.
+
+The influence of the grid is given in Table~\ref{tab:advection-grid}, with
+$\Delta t$ proportional to $\Delta x$ (constant displacement per step).
+The error decreases when the grid is refined, but slowly, because the
+numerical diffusion remains significant.
+
+\begin{table}[h]
+  \centering
+  \begin{tabular}{c|ccc}
+    Grid & $64\times32$ & $128\times64$ & $256\times128$ \\
+    \hline
+    $\Delta t$ & $0.02$ & $0.01$ & $0.005$ \\
+    maximum of $q$ at $t=1$ & $0.31$ & $0.47$ & $0.64$ \\
+    $\|e\|_2$ at $t=1$ & $0.065$ & $0.047$ & $0.031$
+  \end{tabular}
+  \caption{Advection in a uniform flow: effect of the grid refinement.}
+  \label{tab:advection-grid}
+\end{table}
+
+\paragraph{Solid-body rotation.}
+The velocity field is $\mathbf{u} = \Omega\,(-(y-y_c),\ x-x_c)$ with
+$\Omega = 1\ \mathrm{rad/s}$, around the centre of the domain
+$(x_c,y_c) = (L_x/2,\,L_y/2)$. The Gaussian starts at a distance
+$0.25\,L_y$ to the right of the centre and rotates by half a turn
+($314$ steps, $t = 3.14$). Its final position, $(0.75,\ 0.5)$, is the
+expected one, but its maximum has decreased from $0.98$ to $0.35$ because
+of the numerical diffusion. The error $\|e\|_2$ is $0.0599$ with the RK2
+backtrace and $0.0603$ with the explicit Euler backtrace: the error is
+dominated by the interpolation, and the accuracy of the backtrace has
+almost no influence here. The total mass is not exactly conserved
+(it goes from $0.0226$ to $0.0240$), which is consistent with the fact that
+the semi-Lagrangian scheme is not conservative; this variation was not
+analysed further.
 
 \section{Conclusion}
 
