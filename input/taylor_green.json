@@ -1,0 +1,22 @@
+{
+    "test_case": "taylor_green",
+    "integrator": "rk2",
+    "advect": true,
+    "viscosity": 0.01,
+
+    "Lx": 1.0,
+    "Ly": 1.0,
+    "Nx": 32,
+    "Ny": 32,
+
+    "rho": 1.0,
+    "dt": 0.01,
+    "n_steps": 200,
+    "output_every": 50,
+
+    "max_iterations": 5000,
+    "tolerance": 1e-6,
+    "omega": 0.8,
+
+    "output_dir": "output_taylor_green"
+}

@@ -72,6 +72,10 @@ struct Parameters
     double rotation_rate = 1.0;         // rotation solide (rad/s)
     int n_steps = 100;
     int output_every = 10;
+
+    // Parametres du test de Taylor-Green (boucle en temps complete)
+    double viscosity = 0.0;             // viscosite cinematique nu
+    bool advect = true;                 // advection de la vitesse
 };
 
 
@@ -114,6 +118,9 @@ Parameters readParameters(const std::string& filename)
     p.n_steps = j.value("n_steps", p.n_steps);
     p.output_every = j.value("output_every", p.output_every);
 
+    p.viscosity = j.value("viscosity", p.viscosity);
+    p.advect = j.value("advect", p.advect);
+
     // Verifications de coherence
     if (p.Lx <= 0.0 || p.Ly <= 0.0)
     {
@@ -137,10 +144,31 @@ Parameters readParameters(const std::string& filename)
             "max_iterations, print_every and tolerance must be positive");
     }
 
-    if (p.test_case != "projection" && p.test_case != "advection")
+    if (p.test_case != "projection" && p.test_case != "advection"
+        && p.test_case != "taylor_green")
     {
         throw std::runtime_error(
-            "test_case must be \"projection\" or \"advection\"");
+            "test_case must be \"projection\", \"advection\" "
+            "or \"taylor_green\"");
+    }
+    if (p.viscosity < 0.0)
+    {
+        throw std::runtime_error("viscosity must be non-negative");
+    }
+
+    // Stabilite du schema explicite de diffusion
+    {
+        double ddx = p.Lx / p.Nx;
+        double ddy = p.Ly / p.Ny;
+        double limit =
+            p.viscosity * p.dt * (1.0 / (ddx * ddx) + 1.0 / (ddy * ddy));
+
+        if (limit > 0.5)
+        {
+            throw std::runtime_error(
+                "viscosity * dt * (1/dx^2 + 1/dy^2) must be <= 0.5 "
+                "(explicit diffusion is unstable)");
+        }
     }
     if (p.flow != "uniform" && p.flow != "rotation")
     {
@@ -491,6 +519,529 @@ void runAdvectionTest(const Parameters& params)
 
 
 // ============================================================
+// BOUCLE EN TEMPS : ADVECTION, DIFFUSION, PROJECTION
+// ============================================================
+
+// Advection semi-lagrangienne des deux composantes de la vitesse.
+// Chaque composante est transportee depuis sa propre grille.
+// Les faces de paroi (vitesse normale) sont mises a zero.
+void advectVelocity(
+    const std::vector<double>& u,
+    const std::vector<double>& v,
+    std::vector<double>& u_new,
+    std::vector<double>& v_new,
+    int Nx, int Ny,
+    double dx, double dy,
+    double dt,
+    bool use_rk2)
+{
+    for (int j = 0; j < Ny; j++)
+    {
+        for (int i = 0; i <= Nx; i++)
+        {
+            int k = i + (Nx + 1) * j;
+
+            if (i == 0 || i == Nx)
+            {
+                u_new[k] = 0.0;
+                continue;
+            }
+
+            double x = i * dx;
+            double y = (j + 0.5) * dy;
+            double xb, yb;
+
+            backtrace(u, v, Nx, Ny, dx, dy, dt, use_rk2, x, y, xb, yb);
+
+            u_new[k] =
+                bilinear(u, Nx + 1, Ny, 0.0, 0.5 * dy, dx, dy, xb, yb);
+        }
+    }
+
+    for (int j = 0; j <= Ny; j++)
+    {
+        for (int i = 0; i < Nx; i++)
+        {
+            int k = i + Nx * j;
+
+            if (j == 0 || j == Ny)
+            {
+                v_new[k] = 0.0;
+                continue;
+            }
+
+            double x = (i + 0.5) * dx;
+            double y = j * dy;
+            double xb, yb;
+
+            backtrace(u, v, Nx, Ny, dx, dy, dt, use_rk2, x, y, xb, yb);
+
+            v_new[k] =
+                bilinear(v, Nx, Ny + 1, 0.5 * dx, 0.0, dx, dy, xb, yb);
+        }
+    }
+}
+
+
+// Diffusion visqueuse explicite : u_t = nu * laplacien(u).
+// Parois a glissement libre : la derivee normale de la vitesse
+// tangentielle est nulle (valeur fantome = valeur de la face).
+void diffuseVelocity(
+    const std::vector<double>& u,
+    const std::vector<double>& v,
+    std::vector<double>& u_new,
+    std::vector<double>& v_new,
+    int Nx, int Ny,
+    double dx, double dy,
+    double dt,
+    double nu)
+{
+    double cx = 1.0 / (dx * dx);
+    double cy = 1.0 / (dy * dy);
+
+    for (int j = 0; j < Ny; j++)
+    {
+        for (int i = 0; i <= Nx; i++)
+        {
+            int k = i + (Nx + 1) * j;
+
+            if (i == 0 || i == Nx)
+            {
+                u_new[k] = u[k];
+                continue;
+            }
+
+            double uc = u[k];
+            double ue = u[k + 1];
+            double uw = u[k - 1];
+            double un = (j < Ny - 1) ? u[k + (Nx + 1)] : uc;
+            double us = (j > 0) ? u[k - (Nx + 1)] : uc;
+
+            u_new[k] =
+                uc + nu * dt * (
+                    cx * (ue - 2.0 * uc + uw)
+                    + cy * (un - 2.0 * uc + us));
+        }
+    }
+
+    for (int j = 0; j <= Ny; j++)
+    {
+        for (int i = 0; i < Nx; i++)
+        {
+            int k = i + Nx * j;
+
+            if (j == 0 || j == Ny)
+            {
+                v_new[k] = v[k];
+                continue;
+            }
+
+            double vc = v[k];
+            double vn = v[k + Nx];
+            double vs = v[k - Nx];
+            double ve = (i < Nx - 1) ? v[k + 1] : vc;
+            double vw = (i > 0) ? v[k - 1] : vc;
+
+            v_new[k] =
+                vc + nu * dt * (
+                    cx * (ve - 2.0 * vc + vw)
+                    + cy * (vn - 2.0 * vc + vs));
+        }
+    }
+}
+
+
+// Resultats de la projection (pour les diagnostics)
+struct ProjectionStats
+{
+    int iterations = 0;
+    bool converged = false;
+    double max_div_after = 0.0;
+};
+
+
+// Projection : resout Poisson (Jacobi amorti, parois de Neumann),
+// corrige la vitesse et mesure la divergence restante.
+// La pression du pas precedent sert de point de depart.
+ProjectionStats projectVelocity(
+    std::vector<double>& u,
+    std::vector<double>& v,
+    std::vector<double>& pressure,
+    std::vector<double>& pressure_new,
+    std::vector<double>& divergence,
+    int Nx, int Ny,
+    double dx, double dy,
+    double rho, double dt,
+    double tolerance, double omega, int max_iterations)
+{
+    ProjectionStats stats;
+
+    double cx = 1.0 / (dx * dx);
+    double cy = 1.0 / (dy * dy);
+
+    // Divergence de la vitesse provisoire
+    for (int j = 0; j < Ny; j++)
+    {
+        for (int i = 0; i < Nx; i++)
+        {
+            divergence[i + Nx * j] =
+                (u[(i + 1) + (Nx + 1) * j] - u[i + (Nx + 1) * j]) / dx
+                + (v[i + Nx * (j + 1)] - v[i + Nx * j]) / dy;
+        }
+    }
+
+    // Taille du second membre : sert de reference pour la tolerance
+    double rhs_max = 0.0;
+    double div_max = 0.0;
+
+    for (double value : divergence)
+    {
+        div_max = std::max(div_max, std::abs(value));
+    }
+
+    rhs_max = rho / dt * div_max;
+
+    // Echelle de la divergence "negligeable" : 1e-10 fois le gradient
+    // de vitesse typique (vitesse maximale / taille de maille)
+    double speed_max = 0.0;
+
+    for (double value : u)
+    {
+        speed_max = std::max(speed_max, std::abs(value));
+    }
+    for (double value : v)
+    {
+        speed_max = std::max(speed_max, std::abs(value));
+    }
+
+    double div_floor = 1e-10 * speed_max / std::min(dx, dy);
+
+    if (div_max <= div_floor)
+    {
+        // Deja a divergence nulle (aux erreurs d'arrondi pres) :
+        // la pression est nulle
+        std::fill(pressure.begin(), pressure.end(), 0.0);
+        stats.converged = true;
+    }
+    else
+    {
+        auto neighbours = [&](int i, int j, double& sum, double& diag)
+        {
+            sum = 0.0;
+            diag = 0.0;
+
+            if (i > 0)
+            {
+                sum += cx * pressure[(i - 1) + Nx * j];
+                diag += cx;
+            }
+            if (i < Nx - 1)
+            {
+                sum += cx * pressure[(i + 1) + Nx * j];
+                diag += cx;
+            }
+            if (j > 0)
+            {
+                sum += cy * pressure[i + Nx * (j - 1)];
+                diag += cy;
+            }
+            if (j < Ny - 1)
+            {
+                sum += cy * pressure[i + Nx * (j + 1)];
+                diag += cy;
+            }
+        };
+
+        auto max_residual = [&]()
+        {
+            double max_res = 0.0;
+
+            for (int j = 0; j < Ny; j++)
+            {
+                for (int i = 0; i < Nx; i++)
+                {
+                    double sum, diag;
+                    neighbours(i, j, sum, diag);
+
+                    double r =
+                        sum - diag * pressure[i + Nx * j]
+                        - (rho / dt) * divergence[i + Nx * j];
+
+                    max_res = std::max(max_res, std::abs(r));
+                }
+            }
+
+            return max_res;
+        };
+
+        stats.converged = (max_residual() < tolerance * rhs_max);
+
+        while (!stats.converged && stats.iterations < max_iterations)
+        {
+            for (int j = 0; j < Ny; j++)
+            {
+                for (int i = 0; i < Nx; i++)
+                {
+                    double sum, diag;
+                    neighbours(i, j, sum, diag);
+
+                    double p_jacobi =
+                        (sum - (rho / dt) * divergence[i + Nx * j]) / diag;
+
+                    pressure_new[i + Nx * j] =
+                        (1.0 - omega) * pressure[i + Nx * j]
+                        + omega * p_jacobi;
+                }
+            }
+
+            pressure.swap(pressure_new);
+            stats.iterations++;
+
+            stats.converged = (max_residual() < tolerance * rhs_max);
+        }
+
+        // Pression moyenne nulle
+        double mean = 0.0;
+
+        for (double value : pressure)
+        {
+            mean += value;
+        }
+
+        mean /= pressure.size();
+
+        for (double& value : pressure)
+        {
+            value -= mean;
+        }
+    }
+
+    // Correction de la vitesse (faces internes seulement)
+    for (int j = 0; j < Ny; j++)
+    {
+        for (int i = 1; i < Nx; i++)
+        {
+            u[i + (Nx + 1) * j] -=
+                (dt / rho)
+                * (pressure[i + Nx * j] - pressure[(i - 1) + Nx * j]) / dx;
+        }
+    }
+
+    for (int j = 1; j < Ny; j++)
+    {
+        for (int i = 0; i < Nx; i++)
+        {
+            v[i + Nx * j] -=
+                (dt / rho)
+                * (pressure[i + Nx * j] - pressure[i + Nx * (j - 1)]) / dy;
+        }
+    }
+
+    // Divergence apres projection (toutes les cellules)
+    for (int j = 0; j < Ny; j++)
+    {
+        for (int i = 0; i < Nx; i++)
+        {
+            double d =
+                (u[(i + 1) + (Nx + 1) * j] - u[i + (Nx + 1) * j]) / dx
+                + (v[i + Nx * (j + 1)] - v[i + Nx * j]) / dy;
+
+            divergence[i + Nx * j] = d;
+            stats.max_div_after = std::max(stats.max_div_after, std::abs(d));
+        }
+    }
+
+    return stats;
+}
+
+
+// Test de Taylor-Green dans une boite a parois a glissement libre.
+// Fonction de courant psi = sin(pi x/Lx) sin(pi y/Ly) :
+//   u =  (pi/Ly) sin(pi x/Lx) cos(pi y/Ly)
+//   v = -(pi/Lx) cos(pi x/Lx) sin(pi y/Ly)
+// Solution exacte des equations de Navier-Stokes :
+//   le champ garde sa forme et decroit comme exp(-nu k^2 t),
+//   avec k^2 = pi^2 (1/Lx^2 + 1/Ly^2).
+void runTaylorGreenTest(const Parameters& params)
+{
+    const double pi = 3.14159265358979323846;
+
+    int Nx = params.Nx;
+    int Ny = params.Ny;
+    double Lx = params.Lx;
+    double Ly = params.Ly;
+    double dx = Lx / Nx;
+    double dy = Ly / Ny;
+    double dt = params.dt;
+    double nu = params.viscosity;
+    bool use_rk2 = (params.integrator == "rk2");
+
+    double k2 = pi * pi * (1.0 / (Lx * Lx) + 1.0 / (Ly * Ly));
+
+    std::vector<double> u((Nx + 1) * Ny, 0.0);
+    std::vector<double> v(Nx * (Ny + 1), 0.0);
+    std::vector<double> u_new(u.size(), 0.0);
+    std::vector<double> v_new(v.size(), 0.0);
+    std::vector<double> u0(u.size(), 0.0);
+    std::vector<double> v0(v.size(), 0.0);
+    std::vector<double> pressure(Nx * Ny, 0.0);
+    std::vector<double> pressure_new(Nx * Ny, 0.0);
+    std::vector<double> divergence(Nx * Ny, 0.0);
+
+    // Etat initial, a la position exacte de chaque face
+    for (int j = 0; j < Ny; j++)
+    {
+        for (int i = 0; i <= Nx; i++)
+        {
+            double x = i * dx;
+            double y = (j + 0.5) * dy;
+
+            u0[i + (Nx + 1) * j] =
+                (pi / Ly) * std::sin(pi * x / Lx) * std::cos(pi * y / Ly);
+        }
+    }
+
+    for (int j = 0; j <= Ny; j++)
+    {
+        for (int i = 0; i < Nx; i++)
+        {
+            double x = (i + 0.5) * dx;
+            double y = j * dy;
+
+            v0[i + Nx * j] =
+                -(pi / Lx) * std::cos(pi * x / Lx) * std::sin(pi * y / Ly);
+        }
+    }
+
+    // Les faces de paroi doivent etre exactement nulles
+    for (int j = 0; j < Ny; j++)
+    {
+        u0[0 + (Nx + 1) * j] = 0.0;
+        u0[Nx + (Nx + 1) * j] = 0.0;
+    }
+    for (int i = 0; i < Nx; i++)
+    {
+        v0[i + Nx * 0] = 0.0;
+        v0[i + Nx * Ny] = 0.0;
+    }
+
+    u = u0;
+    v = v0;
+
+    // Energie cinetique approchee (somme sur les faces)
+    auto energy = [&]()
+    {
+        double e = 0.0;
+
+        for (double value : u)
+        {
+            e += value * value;
+        }
+        for (double value : v)
+        {
+            e += value * value;
+        }
+
+        return 0.5 * e * dx * dy;
+    };
+
+    double energy0 = energy();
+
+    std::cout << std::endl;
+    std::cout << "Taylor-Green test: grid " << Nx << " x " << Ny
+              << ", dt = " << dt
+              << ", nu = " << nu
+              << ", advection = " << (params.advect ? "on" : "off")
+              << ", integrator = " << params.integrator
+              << std::endl;
+
+    std::filesystem::create_directories(params.output_dir);
+
+    auto writeStep = [&](int step)
+    {
+        std::ostringstream tag;
+        tag << std::setw(4) << std::setfill('0') << step;
+        std::string suffix = "_" + tag.str() + ".vtk";
+
+        writeVTK(params.output_dir + "/p" + suffix, "pressure", pressure,
+                 Nx, Ny, 0.5 * dx, 0.5 * dy, dx, dy);
+        writeVTK(params.output_dir + "/u" + suffix, "u", u,
+                 Nx + 1, Ny, 0.0, 0.5 * dy, dx, dy);
+        writeVTK(params.output_dir + "/v" + suffix, "v", v,
+                 Nx, Ny + 1, 0.5 * dx, 0.0, dx, dy);
+    };
+
+    // Diagnostics : energie, erreur sur la vitesse, divergence
+    auto report = [&](double t, const ProjectionStats& stats)
+    {
+        double decay = std::exp(-nu * k2 * t);
+
+        double err2 = 0.0;
+        double ref2 = 0.0;
+
+        for (size_t k = 0; k < u.size(); k++)
+        {
+            double e = u[k] - decay * u0[k];
+            err2 += e * e;
+            ref2 += (decay * u0[k]) * (decay * u0[k]);
+        }
+        for (size_t k = 0; k < v.size(); k++)
+        {
+            double e = v[k] - decay * v0[k];
+            err2 += e * e;
+            ref2 += (decay * v0[k]) * (decay * v0[k]);
+        }
+
+        std::cout << "t = " << t
+                  << " : E/E0 = " << energy() / energy0
+                  << " (exact " << decay * decay << ")"
+                  << ", relative velocity error = "
+                  << std::sqrt(err2 / ref2)
+                  << ", max div = " << stats.max_div_after
+                  << ", Jacobi iterations = " << stats.iterations
+                  << (stats.converged ? "" : " (NOT CONVERGED)")
+                  << std::endl;
+    };
+
+    ProjectionStats stats;
+    stats.converged = true;
+
+    report(0.0, stats);
+    writeStep(0);
+
+    for (int step = 1; step <= params.n_steps; step++)
+    {
+        if (params.advect)
+        {
+            advectVelocity(u, v, u_new, v_new, Nx, Ny, dx, dy, dt, use_rk2);
+            u.swap(u_new);
+            v.swap(v_new);
+        }
+
+        if (nu > 0.0)
+        {
+            diffuseVelocity(u, v, u_new, v_new, Nx, Ny, dx, dy, dt, nu);
+            u.swap(u_new);
+            v.swap(v_new);
+        }
+
+        stats = projectVelocity(
+            u, v, pressure, pressure_new, divergence,
+            Nx, Ny, dx, dy, params.rho, dt,
+            params.tolerance, params.omega, params.max_iterations);
+
+        if (step % params.output_every == 0 || step == params.n_steps)
+        {
+            report(step * dt, stats);
+            writeStep(step);
+        }
+    }
+
+    std::cout << "Taylor-Green test finished." << std::endl;
+}
+
+
+// ============================================================
 // PROGRAMME PRINCIPAL
 // ============================================================
 
@@ -530,6 +1081,13 @@ int main(int argc, char** argv)
     if (params.test_case == "advection")
     {
         runAdvectionTest(params);
+        return 0;
+    }
+
+    // Test de Taylor-Green : boucle en temps complete
+    if (params.test_case == "taylor_green")
+    {
+        runTaylorGreenTest(params);
         return 0;
     }
 
