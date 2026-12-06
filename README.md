@@ -16,7 +16,8 @@ Je réalise ce projet en autodidacte, dans le cadre de mon étude de la physique
 - [x] Projection : vitesse à divergence nulle
 - [x] Paramètres lus depuis un fichier JSON
 - [x] Sorties VTK (p, u, v, divergence) pour ParaView
-- [ ] Advection Semi-lagrangien (puis OpenMP)
+- [x] Advection Semi-lagrangien (puis OpenMP)
+- [x] Diffusion visqueuse 
 - [ ] PIC / FLIP / APIC
 - [ ] Cas tests (Couette, cylindre, rupture de barrage)
 
