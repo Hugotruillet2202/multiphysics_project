@@ -59,6 +59,19 @@ struct Parameters
     int print_every = 100;
 
     std::string output_dir = "output";
+
+    // Choix du test : "projection" (cas de la grille 8 x 4) ou
+    // "advection" (transport d'un scalaire par un ecoulement impose)
+    std::string test_case = "projection";
+
+    // Parametres du test d'advection
+    std::string flow = "uniform";       // "uniform" ou "rotation"
+    std::string integrator = "rk2";     // "rk2" ou "euler"
+    double velocity_x = 1.0;            // ecoulement uniforme
+    double velocity_y = 0.2;
+    double rotation_rate = 1.0;         // rotation solide (rad/s)
+    int n_steps = 100;
+    int output_every = 10;
 };
 
 
@@ -92,6 +105,15 @@ Parameters readParameters(const std::string& filename)
 
     p.output_dir = j.value("output_dir", p.output_dir);
 
+    p.test_case = j.value("test_case", p.test_case);
+    p.flow = j.value("flow", p.flow);
+    p.integrator = j.value("integrator", p.integrator);
+    p.velocity_x = j.value("velocity_x", p.velocity_x);
+    p.velocity_y = j.value("velocity_y", p.velocity_y);
+    p.rotation_rate = j.value("rotation_rate", p.rotation_rate);
+    p.n_steps = j.value("n_steps", p.n_steps);
+    p.output_every = j.value("output_every", p.output_every);
+
     // Verifications de coherence
     if (p.Lx <= 0.0 || p.Ly <= 0.0)
     {
@@ -113,6 +135,25 @@ Parameters readParameters(const std::string& filename)
     {
         throw std::runtime_error(
             "max_iterations, print_every and tolerance must be positive");
+    }
+
+    if (p.test_case != "projection" && p.test_case != "advection")
+    {
+        throw std::runtime_error(
+            "test_case must be \"projection\" or \"advection\"");
+    }
+    if (p.flow != "uniform" && p.flow != "rotation")
+    {
+        throw std::runtime_error("flow must be \"uniform\" or \"rotation\"");
+    }
+    if (p.integrator != "rk2" && p.integrator != "euler")
+    {
+        throw std::runtime_error(
+            "integrator must be \"rk2\" or \"euler\"");
+    }
+    if (p.n_steps < 1 || p.output_every < 1)
+    {
+        throw std::runtime_error("n_steps and output_every must be positive");
     }
 
     return p;
@@ -166,6 +207,290 @@ void writeVTK(
 
 
 // ============================================================
+// ADVECTION SEMI-LAGRANGIENNE
+// ============================================================
+
+// Interpolation bilinaire d'un champ stocke sur une grille de
+// nx x ny points. Le point (a, b) est situe en
+// (ox + a*dx, oy + b*dy). Hors de la grille, on prend la valeur
+// du bord (la position est ramenee dans la grille).
+double bilinear(
+    const std::vector<double>& f,
+    int nx, int ny,
+    double ox, double oy,
+    double dx, double dy,
+    double x, double y)
+{
+    double s = (x - ox) / dx;
+    double t = (y - oy) / dy;
+
+    s = std::clamp(s, 0.0, double(nx - 1));
+    t = std::clamp(t, 0.0, double(ny - 1));
+
+    int a = std::min(int(std::floor(s)), nx - 2);
+    int b = std::min(int(std::floor(t)), ny - 2);
+
+    double alpha = s - a;
+    double beta = t - b;
+
+    return
+        (1.0 - alpha) * (1.0 - beta) * f[a + nx * b]
+        + alpha * (1.0 - beta) * f[(a + 1) + nx * b]
+        + (1.0 - alpha) * beta * f[a + nx * (b + 1)]
+        + alpha * beta * f[(a + 1) + nx * (b + 1)];
+}
+
+
+// Vitesse (ux, vy) en un point quelconque (x, y) : chaque composante
+// est interpolee depuis sa propre grille MAC.
+void velocityAt(
+    const std::vector<double>& u,
+    const std::vector<double>& v,
+    int Nx, int Ny,
+    double dx, double dy,
+    double x, double y,
+    double& ux, double& vy)
+{
+    ux = bilinear(u, Nx + 1, Ny, 0.0, 0.5 * dy, dx, dy, x, y);
+    vy = bilinear(v, Nx, Ny + 1, 0.5 * dx, 0.0, dx, dy, x, y);
+}
+
+
+// Remonte la trajectoire de t_n+1 vers t_n : position (xb, yb) d'ou
+// vient la particule qui arrive en (x, y).
+void backtrace(
+    const std::vector<double>& u,
+    const std::vector<double>& v,
+    int Nx, int Ny,
+    double dx, double dy,
+    double dt,
+    bool use_rk2,
+    double x, double y,
+    double& xb, double& yb)
+{
+    double ux, vy;
+
+    velocityAt(u, v, Nx, Ny, dx, dy, x, y, ux, vy);
+
+    if (!use_rk2)
+    {
+        // Euler explicite
+        xb = x - dt * ux;
+        yb = y - dt * vy;
+        return;
+    }
+
+    // Point milieu (Runge-Kutta d'ordre 2)
+    double xm = x - 0.5 * dt * ux;
+    double ym = y - 0.5 * dt * vy;
+
+    velocityAt(u, v, Nx, Ny, dx, dy, xm, ym, ux, vy);
+
+    xb = x - dt * ux;
+    yb = y - dt * vy;
+}
+
+
+// Advection d'un scalaire q (stocke aux centres des cellules)
+void advectScalar(
+    const std::vector<double>& q,
+    std::vector<double>& q_new,
+    const std::vector<double>& u,
+    const std::vector<double>& v,
+    int Nx, int Ny,
+    double dx, double dy,
+    double dt,
+    bool use_rk2)
+{
+    for (int j = 0; j < Ny; j++)
+    {
+        for (int i = 0; i < Nx; i++)
+        {
+            double x = (i + 0.5) * dx;
+            double y = (j + 0.5) * dy;
+
+            double xb, yb;
+
+            backtrace(u, v, Nx, Ny, dx, dy, dt, use_rk2, x, y, xb, yb);
+
+            q_new[i + Nx * j] =
+                bilinear(q, Nx, Ny, 0.5 * dx, 0.5 * dy, dx, dy, xb, yb);
+        }
+    }
+}
+
+
+// Test : une gaussienne est transportee par un ecoulement impose.
+// La solution exacte est la meme gaussienne, deplacee.
+void runAdvectionTest(const Parameters& params)
+{
+    int Nx = params.Nx;
+    int Ny = params.Ny;
+    double dx = params.Lx / Nx;
+    double dy = params.Ly / Ny;
+    double dt = params.dt;
+    bool use_rk2 = (params.integrator == "rk2");
+    bool rotation = (params.flow == "rotation");
+
+    std::vector<double> u((Nx + 1) * Ny, 0.0);
+    std::vector<double> v(Nx * (Ny + 1), 0.0);
+    std::vector<double> q(Nx * Ny, 0.0);
+    std::vector<double> q_new(Nx * Ny, 0.0);
+    std::vector<double> q_exact(Nx * Ny, 0.0);
+
+    // Centre de rotation et parametres de la gaussienne
+    double xc = 0.5 * params.Lx;
+    double yc = 0.5 * params.Ly;
+    double sigma = 0.06 * params.Ly;
+    double radius = 0.25 * params.Ly;
+
+    // Champ de vitesse (constant dans le temps), a la position
+    // exacte de chaque face
+    for (int j = 0; j < Ny; j++)
+    {
+        for (int i = 0; i <= Nx; i++)
+        {
+            double y = (j + 0.5) * dy;
+
+            u[i + (Nx + 1) * j] =
+                rotation ? -params.rotation_rate * (y - yc)
+                         : params.velocity_x;
+        }
+    }
+
+    for (int j = 0; j <= Ny; j++)
+    {
+        for (int i = 0; i < Nx; i++)
+        {
+            double x = (i + 0.5) * dx;
+
+            v[i + Nx * j] =
+                rotation ? params.rotation_rate * (x - xc)
+                         : params.velocity_y;
+        }
+    }
+
+    // Position du centre de la gaussienne a l'instant t
+    auto blobCenter = [&](double t, double& bx, double& by)
+    {
+        if (rotation)
+        {
+            double theta = params.rotation_rate * t;
+            bx = xc + radius * std::cos(theta);
+            by = yc + radius * std::sin(theta);
+        }
+        else
+        {
+            bx = 0.3 * params.Lx + params.velocity_x * t;
+            by = 0.5 * params.Ly + params.velocity_y * t;
+        }
+    };
+
+    // Remplit un tableau avec la gaussienne centree en (bx, by)
+    auto fillBlob = [&](std::vector<double>& field, double bx, double by)
+    {
+        for (int j = 0; j < Ny; j++)
+        {
+            for (int i = 0; i < Nx; i++)
+            {
+                double x = (i + 0.5) * dx;
+                double y = (j + 0.5) * dy;
+
+                field[i + Nx * j] =
+                    std::exp(
+                        -((x - bx) * (x - bx) + (y - by) * (y - by))
+                        / (2.0 * sigma * sigma));
+            }
+        }
+    };
+
+    double bx, by;
+    blobCenter(0.0, bx, by);
+    fillBlob(q, bx, by);
+
+    // Nombre de CFL (n'est pas une limite de stabilite ici)
+    double max_speed = 0.0;
+    for (double value : u)
+    {
+        max_speed = std::max(max_speed, std::abs(value));
+    }
+    for (double value : v)
+    {
+        max_speed = std::max(max_speed, std::abs(value));
+    }
+
+    std::cout << std::endl;
+    std::cout << "Advection test: flow = " << params.flow
+              << ", integrator = " << params.integrator
+              << ", grid " << Nx << " x " << Ny
+              << ", dt = " << dt
+              << ", CFL = " << max_speed * dt / std::min(dx, dy)
+              << std::endl;
+
+    std::filesystem::create_directories(params.output_dir);
+
+    // Ecriture des champs au pas donne
+    auto writeStep = [&](int step)
+    {
+        std::ostringstream tag;
+        tag << std::setw(4) << std::setfill('0') << step;
+        std::string suffix = "_" + tag.str() + ".vtk";
+
+        writeVTK(params.output_dir + "/q" + suffix, "q", q,
+                 Nx, Ny, 0.5 * dx, 0.5 * dy, dx, dy);
+        writeVTK(params.output_dir + "/q_exact" + suffix, "q_exact",
+                 q_exact, Nx, Ny, 0.5 * dx, 0.5 * dy, dx, dy);
+    };
+
+    // Erreurs par rapport a la solution exacte, masse et maximum
+    auto report = [&](double t)
+    {
+        double bxe, bye;
+        blobCenter(t, bxe, bye);
+        fillBlob(q_exact, bxe, bye);
+
+        double max_error = 0.0;
+        double l2_error = 0.0;
+        double mass = 0.0;
+        double q_max = 0.0;
+
+        for (int k = 0; k < Nx * Ny; k++)
+        {
+            double e = q[k] - q_exact[k];
+            max_error = std::max(max_error, std::abs(e));
+            l2_error += e * e * dx * dy;
+            mass += q[k] * dx * dy;
+            q_max = std::max(q_max, q[k]);
+        }
+
+        std::cout << "t = " << t
+                  << " : max q = " << q_max
+                  << ", mass = " << mass
+                  << ", max error = " << max_error
+                  << ", L2 error = " << std::sqrt(l2_error)
+                  << std::endl;
+    };
+
+    report(0.0);
+    writeStep(0);
+
+    for (int step = 1; step <= params.n_steps; step++)
+    {
+        advectScalar(q, q_new, u, v, Nx, Ny, dx, dy, dt, use_rk2);
+        q.swap(q_new);
+
+        if (step % params.output_every == 0 || step == params.n_steps)
+        {
+            report(step * dt);
+            writeStep(step);
+        }
+    }
+
+    std::cout << "Advection test finished." << std::endl;
+}
+
+
+// ============================================================
 // PROGRAMME PRINCIPAL
 // ============================================================
 
@@ -200,6 +525,13 @@ int main(int argc, char** argv)
     }
 
     std::cout << "Parameters read from " << parameter_file << std::endl;
+
+    // Test d'advection : tout est fait dans runAdvectionTest
+    if (params.test_case == "advection")
+    {
+        runAdvectionTest(params);
+        return 0;
+    }
 
 
     // ========================================================

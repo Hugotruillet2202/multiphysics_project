@@ -41,4 +41,4 @@ Depuis la racine du dépôt :
 Les paramètres (domaine, grille, pas de temps, solveur) sont décrits dans 
 `input/case.json`. Les champs sont écrits dans `output/` au format VTK
 (`p_0000.vtk`, `u_0000.vtk`, `v_OOOO.vtk`, `div_0000.vtk`, ...) : ouvrir
-dans Paraview avec *File -> Open*, puis *Apply*.cd r
+dans Paraview avec *File -> Open*, puis *Apply*.

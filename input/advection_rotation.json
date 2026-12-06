@@ -1,0 +1,17 @@
+{
+    "test_case": "advection",
+    "flow": "rotation",
+    "integrator": "rk2",
+    "rotation_rate": 1.0,
+
+    "Lx": 2.0,
+    "Ly": 1.0,
+    "Nx": 128,
+    "Ny": 64,
+
+    "dt": 0.01,
+    "n_steps": 314,
+    "output_every": 50,
+
+    "output_dir": "output_advection_rotation"
+}
