@@ -31,8 +31,10 @@ incompressible fluid flow on a Cartesian Marker-And-Cell (MAC) grid. The
 present version covers the grid layout, the discrete divergence, the
 pressure projection in a closed box with solid walls, the iterative
 solution of the pressure Poisson equation, the semi-Lagrangian advection
-of a scalar field, and the input/output of the code (parameters in JSON
-format, fields in VTK format).
+of a scalar field and of the velocity, the viscous diffusion, the
+resulting time loop validated on the Taylor--Green vortex, and the
+input/output of the code (parameters in JSON format, fields in VTK
+format).
 
 \section{Numerical formulation}
 
@@ -333,6 +335,60 @@ has, after $n$ steps, the variances
 \end{equation}
 and its maximum is multiplied by $\sigma_0^2/(\sigma_x\sigma_y)$.
 
+\subsection{Time stepping}
+
+A time step of the incompressible Navier--Stokes equations is split into
+three successive steps:
+\begin{equation}
+  \mathbf{u}^{*} = \mathcal{A}_{\Delta t}(\mathbf{u}^n), \qquad
+  \mathbf{u}^{**} = \mathbf{u}^{*} + \Delta t\,\nu\,\nabla^2\mathbf{u}^{*},
+  \qquad
+  \mathbf{u}^{n+1} = \mathbf{u}^{**} - \frac{\Delta t}{\rho}\,\nabla p,
+  \quad \nabla\cdot\mathbf{u}^{n+1} = 0,
+  \label{eq:splitting}
+\end{equation}
+where $\mathcal{A}_{\Delta t}$ is the semi-Lagrangian advection, $\nu$ the
+kinematic viscosity, and the last step is the pressure projection
+described above.
+
+\paragraph{Advection of the velocity.}
+Each velocity component is advected from its own grid: the value of $u$
+on a vertical face is obtained by tracing back the trajectory from the
+position \eqref{eq:pos-u} with the full velocity field and interpolating
+$u^n$ at the departure point, and similarly for $v$ with
+\eqref{eq:pos-v}. The faces located on the walls are set to zero.
+
+\paragraph{Viscous diffusion.}
+The diffusion step is explicit:
+\begin{equation}
+  u_{i,j} \leftarrow u_{i,j} + \nu\,\Delta t\left[
+    \frac{u_{i+1,j}-2u_{i,j}+u_{i-1,j}}{\Delta x^2}
+    + \frac{u_{i,j+1}-2u_{i,j}+u_{i,j-1}}{\Delta y^2}\right],
+  \label{eq:diffusion}
+\end{equation}
+and similarly for $v$. This scheme is stable only if
+\begin{equation}
+  \nu\,\Delta t\left(\frac{1}{\Delta x^2}+\frac{1}{\Delta y^2}\right)
+  \le \frac12 ,
+  \label{eq:diffusion-stability}
+\end{equation}
+a condition which is checked when the parameters are read. On the walls
+the tangential velocity obeys a free-slip condition, with zero normal
+derivative: in \eqref{eq:diffusion}, the value outside the domain is
+taken equal to the value of the face itself. The normal velocity on the
+walls is zero and is not modified.
+
+\paragraph{Projection in the time loop.}
+The projection of the previous section is used at each time step. Two
+modifications make it efficient inside a loop. First, the pressure of the
+previous step is used as the initial guess of the Jacobi iteration.
+Second, the relative tolerance $\varepsilon$ is measured with respect to
+the size of the right-hand side, $\max|\rho\,D^*/\Delta t|$, so that it does
+not depend on the initial guess. If the divergence of the provisional
+velocity is already negligible (below $10^{-10}$ times the typical velocity
+gradient), the pressure is set to zero and the iteration is skipped;
+otherwise the solver would iterate on round-off errors.
+
 \section{Implementation}
 
 \subsection{Parameter file}
@@ -360,13 +416,15 @@ Table~\ref{tab:json}.
     \texttt{omega} & damping factor $\omega$ & $0.8$ \\
     \texttt{print\_every} & printing period of the residual & $100$ \\
     \texttt{output\_dir} & output directory & \texttt{output} \\
-    \texttt{test\_case} & \texttt{projection} or \texttt{advection} & \texttt{projection} \\
+    \texttt{test\_case} & \texttt{projection}, \texttt{advection} or \texttt{taylor\_green} & \texttt{projection} \\
     \texttt{flow} & \texttt{uniform} or \texttt{rotation} (advection test) & \texttt{uniform} \\
     \texttt{integrator} & \texttt{rk2} or \texttt{euler} (backtrace) & \texttt{rk2} \\
     \texttt{velocity\_x}, \texttt{velocity\_y} & uniform velocity & $1$, $0.2$ \\
     \texttt{rotation\_rate} & angular velocity (rad/s) & $1$ \\
     \texttt{n\_steps} & number of time steps (advection test) & $100$ \\
-    \texttt{output\_every} & output period, in steps (advection test) & $10$
+    \texttt{output\_every} & output period, in steps (advection and Taylor--Green tests) & $10$ \\
+    \texttt{viscosity} & kinematic viscosity $\nu$ & $0$ \\
+    \texttt{advect} & advection of the velocity, \texttt{true} or \texttt{false} & \texttt{true}
   \end{tabular}
   \caption{Parameters read from the JSON file.}
   \label{tab:json}
@@ -492,6 +550,93 @@ almost no influence here. The total mass is not exactly conserved
 (it goes from $0.0226$ to $0.0240$), which is consistent with the fact that
 the semi-Lagrangian scheme is not conservative; this variation was not
 analysed further.
+
+\subsection{Taylor--Green vortex}
+
+In the box $[0,L_x]\times[0,L_y]$ with free-slip walls, the stream
+function $\psi = \sin(\pi x/L_x)\sin(\pi y/L_y)$ defines the velocity field
+\begin{equation}
+  u = \frac{\pi}{L_y}\sin\frac{\pi x}{L_x}\cos\frac{\pi y}{L_y},
+  \qquad
+  v = -\frac{\pi}{L_x}\cos\frac{\pi x}{L_x}\sin\frac{\pi y}{L_y}.
+  \label{eq:tg}
+\end{equation}
+It is divergence-free, its normal component vanishes on the walls and its
+tangential derivative along the normal vanishes as well. Its vorticity is
+proportional to $\psi$, so that the non-linear term
+$(\mathbf{u}\cdot\nabla)\mathbf{u}$ is a gradient, which is absorbed by the
+pressure. The field is therefore an exact solution of the Navier--Stokes
+equations, which keeps its shape and decays as
+\begin{equation}
+  \mathbf{u}(t) = e^{-\nu k^2 t}\,\mathbf{u}(0), \qquad
+  k^2 = \pi^2\left(\frac{1}{L_x^2}+\frac{1}{L_y^2}\right), \qquad
+  \frac{E(t)}{E(0)} = e^{-2\nu k^2 t},
+  \label{eq:tg-decay}
+\end{equation}
+where $E$ is the kinetic energy.
+
+The test uses $L_x=L_y=1$, $32\times32$ cells, $\nu = 0.01$,
+$\Delta t = 0.01$, the RK2 backtrace, $\omega = 0.8$ and a relative
+tolerance $10^{-6}$, up to $t=2$. Three configurations isolate the
+different steps, with the results at $t=2$ given in Table~\ref{tab:tg}.
+The relative velocity error is the $L^2$ norm of the difference with the
+exact solution \eqref{eq:tg-decay}, divided by the norm of the latter.
+
+\begin{table}[h]
+  \centering
+  \begin{tabular}{l|ccc}
+    Configuration & $E/E_0$ & exact & velocity error \\
+    \hline
+    diffusion only ($\nu = 0.01$, no advection)
+      & $0.45398$ & $0.45404$ & $7.3\times10^{-5}$ \\
+    advection only ($\nu = 0$)
+      & $0.338$ & $1$ & $0.42$ \\
+    advection and diffusion ($\nu = 0.01$)
+      & $0.170$ & $0.454$ & $0.39$ \\
+    same, explicit Euler backtrace
+      & $0.164$ & $0.454$ & $0.40$ \\
+    same, $64\times64$ cells, $\Delta t = 0.005$
+      & $0.262$ & $0.454$ & $0.24$
+  \end{tabular}
+  \caption{Taylor--Green vortex at $t=2$.}
+  \label{tab:tg}
+\end{table}
+
+\paragraph{Diffusion and projection.}
+With the diffusion alone, the energy follows the exact decay
+\eqref{eq:tg-decay} within $10^{-4}$, and the divergence stays at the
+round-off level ($2\times10^{-14}\ \mathrm{s^{-1}}$). The field being
+already divergence-free, the pressure solver is not called. This validates
+the diffusion step, the free-slip condition and the consistency of the
+discrete operators.
+
+\paragraph{Numerical dissipation of the advection.}
+With the advection only, the exact solution is steady, but the energy
+decreases by $66\,\%$ at $t=2$: this is the numerical diffusion of the
+semi-Lagrangian scheme, already observed for the scalar. It can be
+quantified by an effective viscosity, defined from the energy decay by
+\begin{equation}
+  \nu_{\mathrm{eff}} = -\frac{\ln\bigl(E/E_0\bigr)}{2\,k^2\,t} .
+\end{equation}
+For $\nu = 0$ one finds $\nu_{\mathrm{eff}} \approx 0.014$, which is larger
+than the physical viscosity used here. For $\nu = 0.01$, $\nu_{\mathrm{eff}}
+\approx 0.022$, i.e.\ a numerical contribution of about $0.012$. With the
+$64\times64$ grid and half the time step, this contribution drops to about
+$0.007$, a ratio of $0.56$, which is compatible with a first-order decrease
+with $\Delta x$ at constant displacement per step. The explicit Euler
+backtrace is slightly more dissipative than RK2 ($E/E_0 = 0.164$ instead of
+$0.170$). This large numerical dissipation is the main limitation of the
+semi-Lagrangian method, and it is the reference against which the particle
+methods (PIC, FLIP and APIC) will be compared.
+
+\paragraph{Cost of the pressure solver.}
+The remaining divergence after the projection is of the order of
+$10^{-6}\ \mathrm{s^{-1}}$ at each step, controlled by the tolerance, as
+expected from relation~\eqref{eq:div-residual}. The Jacobi solver needs
+about $1100$ iterations per time step on the $32\times32$ grid, and about
+$4000$ on the $64\times64$ grid, for which the run lasts about $48$ s. The
+pressure solver is clearly the limiting step, and a faster solver
+(conjugate gradient or multigrid) will be necessary for finer grids.
 
 \section{Conclusion}
 
